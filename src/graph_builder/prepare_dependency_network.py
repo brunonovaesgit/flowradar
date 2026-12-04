@@ -67,11 +67,42 @@ def build_squad_relationships_table(
     return result
 
 
+def split_internal_and_external_relationships(
+    squad_relationships_table: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Separa dependências internas (item de uma squad ligado a outro item
+    da mesma squad) das externas (entre squads diferentes).
+
+    Dependência interna não exige coordenação entre times, então não
+    entra nas métricas de rede. Ela é preservada como atributo do nó.
+    """
+    is_internal = (
+        squad_relationships_table["source_squad"]
+        == squad_relationships_table["target_squad"]
+    )
+    return (
+        squad_relationships_table[is_internal].copy(),
+        squad_relationships_table[~is_internal].copy(),
+    )
+
+
 def build_dependency_graph(
     squad_relationships_table: pd.DataFrame,
+    squads: list[str] | None = None,
 ) -> nx.DiGraph:
     """
     Constrói um grafo direcionado entre squads.
+
+    Regras:
+    - A -> B significa "A depende de B"
+    - weight = quantidade de relações entre itens que geram a aresta
+    - distance = 1 / weight, usado em métricas de caminho
+      (mais dependências = squads "mais próximas" no fluxo)
+    - dependências internas (A -> A) não viram aresta; ficam no
+      atributo internal_dependencies do nó
+    - squads informadas em `squads` entram como nós mesmo sem
+      dependências externas, para que N reflita a organização real
 
     Parameters
     ----------
@@ -79,6 +110,8 @@ def build_dependency_graph(
         Tabela contendo:
         - source_squad
         - target_squad
+    squads : list[str] | None
+        Lista opcional de todas as squads da organização.
 
     Returns
     -------
@@ -87,23 +120,40 @@ def build_dependency_graph(
     """
     dependency_graph = nx.DiGraph()
 
-    grouped = (
+    if squads:
+        dependency_graph.add_nodes_from(sorted(set(squads)))
+
+    internal, external = split_internal_and_external_relationships(
         squad_relationships_table
+    )
+
+    grouped = (
+        external
         .groupby(["source_squad", "target_squad"])
         .size()
         .reset_index(name="weight")
     )
 
     for _, row in grouped.iterrows():
-        source_squad = row["source_squad"]
-        target_squad = row["target_squad"]
         weight = int(row["weight"])
 
         dependency_graph.add_edge(
-            source_squad,
-            target_squad,
+            row["source_squad"],
+            row["target_squad"],
             weight=weight,
+            distance=1.0 / weight,
         )
+
+    internal_counts = internal.groupby("source_squad").size().to_dict()
+
+    for node in dependency_graph.nodes():
+        dependency_graph.nodes[node]["internal_dependencies"] = int(
+            internal_counts.get(node, 0)
+        )
+
+    for squad, count in internal_counts.items():
+        if squad not in dependency_graph:
+            dependency_graph.add_node(squad, internal_dependencies=int(count))
 
     return dependency_graph
 
@@ -356,15 +406,15 @@ def export_impact_graph_visual(
     """
     Gera visual executivo do impacto da remoção de uma squad.
 
-    Classificação de impacto:
-    - alto impacto: perdeu >= 40% das conexões
-    - médio impacto: perdeu >= 15% e < 40%
-    - baixo / sem impacto: perdeu menos de 15%
+    Classificação de impacto (A -> B significa "A depende de B"):
+    - alto impacto: depende diretamente da squad removida
+    - médio impacto: depende dela por uma cadeia
+    - baixo / sem impacto: não depende dela
 
     Cores:
     - vermelho: squad removida (legenda)
     - laranja: alto impacto
-    - cinza escuro: médio impacto
+    - cinza: médio impacto
     - azul: baixo / sem impacto
     """
 
@@ -394,28 +444,11 @@ def export_impact_graph_visual(
         plt.close()
         return
 
-    # calcular perda de conectividade por nó
-    high_impact_nodes = set()
-    medium_impact_nodes = set()
-    low_impact_nodes = set()
-
-    remaining_nodes = list(graph_after_removal.nodes())
-
-    for node in remaining_nodes:
-        degree_before = original_graph.degree(node)
-        degree_after = graph_after_removal.degree(node)
-
-        if degree_before == 0:
-            loss_ratio = 0.0
-        else:
-            loss_ratio = (degree_before - degree_after) / degree_before
-
-        if loss_ratio >= 0.40:
-            high_impact_nodes.add(node)
-        elif loss_ratio >= 0.15:
-            medium_impact_nodes.add(node)
-        else:
-            low_impact_nodes.add(node)
+    # quem depende da squad removida (direta ou indiretamente)
+    direct_dependents = set(original_graph.predecessors(removed_squad))
+    all_dependents = nx.ancestors(original_graph, removed_squad)
+    high_impact_nodes = direct_dependents
+    medium_impact_nodes = all_dependents - direct_dependents
 
     plt.figure(figsize=(14, 10))
 
@@ -435,7 +468,7 @@ def export_impact_graph_visual(
         if node in high_impact_nodes:
             node_colors.append("#F28E2B")  # alto impacto
         elif node in medium_impact_nodes:
-            node_colors.append("#2F2F2F")  # médio impacto
+            node_colors.append("#A0A0A0")  # médio impacto
         else:
             node_colors.append("#4C78A8")  # baixo / sem impacto
 
@@ -481,9 +514,9 @@ def export_impact_graph_visual(
 
     # legenda visual
     plt.scatter([], [], color="red", label=f"Removed: {removed_squad}")
-    plt.scatter([], [], color="#F28E2B", label="High impact")
-    plt.scatter([], [], color="#2F2F2F", label="Medium impact")
-    plt.scatter([], [], color="#4C78A8", label="Low / no impact")
+    plt.scatter([], [], color="#F28E2B", label="Depends directly")
+    plt.scatter([], [], color="#A0A0A0", label="Depends through a chain")
+    plt.scatter([], [], color="#4C78A8", label="Not affected")
 
     plt.title(f"Impact Simulation - Removing {removed_squad}")
     plt.legend()

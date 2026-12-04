@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
-import networkx as nx
 import pandas as pd
 
 from src.pipeline.validation import validate_minimum_data
@@ -39,6 +38,13 @@ from src.visualizations.visual_style import (
 from src.simulations.impact_simulation import (
     simulate_squad_removal_impact,
     export_simulation_result,
+)
+from src.analysis.explain_impact import (
+    explain_squad_impact,
+    export_impact_explanation,
+)
+from src.graph_builder.prepare_dependency_network import (
+    export_impact_graph_visual,
 )
 
 from src.metrics.system_metrics import (
@@ -155,9 +161,23 @@ def generate_summary(
 
     return {
         "total_squads": int(structural_metrics_table["squad"].nunique()),
-        "total_dependencies": int(len(squad_relationships_table)),
+        # Só dependências entre squads diferentes; internas ficam à parte
+        "total_dependencies": int(
+            (
+                squad_relationships_table["source_squad"]
+                != squad_relationships_table["target_squad"]
+            ).sum()
+        ),
+        "internal_dependencies": int(
+            (
+                squad_relationships_table["source_squad"]
+                == squad_relationships_table["target_squad"]
+            ).sum()
+        ),
         "top_bottleneck": top_row["squad"],
-        "top_bottleneck_score": float(top_row["structural_criticality_score"]),
+        "top_bottleneck_score": round(
+            float(top_row["structural_criticality_score"]), 3
+        ),
     }
 
 
@@ -282,91 +302,6 @@ def export_criticality_ranking_visual(
     plt.close()
 
 
-# ==========================================================
-# EXPLAIN IMPACT ENGINE
-# ==========================================================
-
-
-def build_impact_summary(
-    squad: str,
-    direct_dependents: list[str],
-    direct_dependencies: list[str],
-    in_degree: int,
-    out_degree: int,
-    betweenness_score: float,
-) -> str:
-    return (
-        f"{squad} has {in_degree} incoming dependencies "
-        f"(other squads depend on it) and {out_degree} outgoing dependencies. "
-        f"It directly impacts {len(direct_dependents)} squads and depends on "
-        f"{len(direct_dependencies)} squads. "
-        f"Its betweenness centrality is {betweenness_score:.4f}, indicating how much "
-        f"it influences the overall flow of the network."
-    )
-
-
-def explain_squad_impact(
-    dependency_graph: nx.DiGraph,
-    squad: str,
-) -> dict:
-    """
-    Explica por que uma squad é estruturalmente crítica.
-    """
-    if squad not in dependency_graph:
-        return {
-            "squad": squad,
-            "error": "Squad not found in graph.",
-        }
-
-    direct_dependents = sorted(list(dependency_graph.predecessors(squad)))
-    direct_dependencies = sorted(list(dependency_graph.successors(squad)))
-
-    in_degree = dependency_graph.in_degree(squad)
-    out_degree = dependency_graph.out_degree(squad)
-
-    betweenness = nx.betweenness_centrality(dependency_graph.to_undirected())
-    betweenness_score = float(betweenness.get(squad, 0.0))
-
-    cascade_impact = set()
-    for dependent in direct_dependents:
-        cascade_impact.update(list(dependency_graph.predecessors(dependent)))
-
-    cascade_impact.discard(squad)
-
-    explanation = {
-        "squad": squad,
-        "direct_dependents": direct_dependents,
-        "direct_dependencies": direct_dependencies,
-        "in_degree": int(in_degree),
-        "out_degree": int(out_degree),
-        "betweenness_centrality": round(betweenness_score, 4),
-        "cascade_impact": sorted(list(cascade_impact)),
-        "summary": build_impact_summary(
-            squad=squad,
-            direct_dependents=direct_dependents,
-            direct_dependencies=direct_dependencies,
-            in_degree=in_degree,
-            out_degree=out_degree,
-            betweenness_score=betweenness_score,
-        ),
-    }
-
-    return explanation
-
-
-def export_impact_explanation(
-    explanation: dict,
-    output_file: str | Path,
-) -> Path:
-    output_path = Path(output_file)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    with output_path.open("w", encoding="utf-8") as file:
-        json.dump(explanation, file, ensure_ascii=False, indent=2)
-
-    return output_path
-
-
 def main(
     input_dir: str | None = None,
     mode: str | None = None,
@@ -461,7 +396,8 @@ def main(
 
     # 6. CONSTRUÇÃO DO GRAFO DE DEPENDÊNCIAS
     dependency_graph = build_dependency_graph(
-        squad_relationships_table=squad_relationships
+        squad_relationships_table=squad_relationships,
+        squads=work_items["team"].dropna().astype(str).unique().tolist(),
     )
 
     print("[FlowRadar] ✔ Grafo organizacional construído")
@@ -576,10 +512,6 @@ def main(
         export_simulation_result(
             simulation_result=simulation_result,
             output_file=impact_json_file,
-        )
-
-        from src.graph_builder.prepare_dependency_network import (
-            export_impact_graph_visual,
         )
 
         export_impact_graph_visual(
