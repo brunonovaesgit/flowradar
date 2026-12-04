@@ -110,6 +110,61 @@ def _count_null_rows(
     return int(dataframe[required_columns].isnull().any(axis=1).sum())
 
 
+OPTIONAL_DATE_COLUMNS = ["created_at", "started_at", "resolved_at"]
+
+
+def validate_optional_date_columns(work_items: pd.DataFrame) -> list[str]:
+    """
+    Valida as colunas opcionais de data de work_items.csv.
+
+    Datas nunca bloqueiam o processamento: a análise estrutural roda sem
+    elas. Problemas viram avisos, e as linhas afetadas ficam fora da
+    análise de tempo de fluxo.
+    """
+    warnings: list[str] = []
+    present = [c for c in OPTIONAL_DATE_COLUMNS if c in work_items.columns]
+
+    if not present:
+        return warnings
+
+    parsed: dict[str, pd.Series] = {}
+
+    for column in present:
+        raw = work_items[column]
+        values = pd.to_datetime(raw, utc=True, errors="coerce")
+        invalid = int((raw.notna() & values.isna()).sum())
+        if invalid:
+            warnings.append(
+                f"work_items.csv possui {invalid} valor(es) inválido(s) em {column}. "
+                "Use o formato ISO 8601, por exemplo 2026-03-15T14:30:00Z."
+            )
+        parsed[column] = values
+
+    if "created_at" in parsed and "resolved_at" in parsed:
+        inverted = int((parsed["resolved_at"] < parsed["created_at"]).sum())
+        if inverted:
+            warnings.append(
+                f"work_items.csv possui {inverted} item(ns) com resolved_at "
+                "anterior a created_at. Eles ficam fora da análise de tempo."
+            )
+
+    if "started_at" in parsed and "resolved_at" in parsed:
+        inverted = int((parsed["resolved_at"] < parsed["started_at"]).sum())
+        if inverted:
+            warnings.append(
+                f"work_items.csv possui {inverted} item(ns) com resolved_at "
+                "anterior a started_at. O cycle time deles é ignorado."
+            )
+
+    if "created_at" in parsed and "resolved_at" not in parsed:
+        warnings.append(
+            "work_items.csv tem created_at, mas não resolved_at. "
+            "A análise de tempo de fluxo precisa das duas colunas."
+        )
+
+    return warnings
+
+
 # ----------------------------------------------------------
 # VALIDAÇÃO PRINCIPAL
 # ----------------------------------------------------------
@@ -307,6 +362,8 @@ def validate_input_contract(
             f"relationships.csv possui {self_relationship_count} auto-relação(ões) "
             "(source_item == target_item)."
         )
+
+    warnings.extend(validate_optional_date_columns(work_items))
 
     teams_without_items = sorted(known_teams - teams_used_in_work_items)
     if teams_without_items:

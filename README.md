@@ -85,6 +85,34 @@ python run_flowradar.py --input path/to/your/folder
 
 Your folder needs three files: `work_items.csv` (`item_id`, `team`), `relationships.csv` (`source_item`, `target_item`, meaning *source depends on target*) and `team_mapping.csv` (`team`, `cluster`, `tribe`). Everything under `data/raw/` except the example is ignored by git, so your data stays local.
 
+Optional columns in `work_items.csv` turn on the flow time analysis: `created_at`, `resolved_at` and, for cycle time, `started_at` (ISO 8601, for example `2026-03-15T14:30:00Z`).
+
+---
+
+## 🔌 Connecting to Jira
+
+The connector reads your Jira and writes the three files above, with dates and dependency links. It reads only structure: issue keys, team, dates, issue type and links. Titles, descriptions, comments and people are never read.
+
+```bash
+# Jira Cloud: create an API token at https://id.atlassian.com/manage-profile/security/api-tokens
+export JIRA_EMAIL="you@company.com"
+read -s JIRA_TOKEN && export JIRA_TOKEN   # paste the token, it will not be shown
+
+python -m src.connectors.jira_connector \
+  --url https://your-site.atlassian.net \
+  --jql "project in (ABC, DEF) AND updated >= -365d"
+
+python run_flowradar.py --input data/raw/prod
+```
+
+- **Jira Data Center / Server:** use `export JIRA_PAT=...` instead of email and token.
+- **Public Jira sites** (for example `https://issues.apache.org/jira`): no credentials needed.
+- **Where the team comes from:** `--team-field components` (default), `project`, `labels` or a custom field such as `--team-field customfield_10001` (the Atlassian "Team" field, for instance).
+- **Which links count as dependency:** link types whose description says "blocks" or "depends on". "Relates to", duplicates and clones are ignored, and the connector tells you how many.
+- **Linked issues outside your JQL** are read only to find out their team, so a dependency on another project is not lost.
+- **Flow time:** `resolved_at` is filled only for issues actually delivered. Duplicates, won't fix, epics and sub-tasks keep `created_at` but not `resolved_at`.
+- The output goes to `data/raw/prod`, which git ignores. Keep it that way for company data.
+
 ---
 
 ## 🧪 Testing
@@ -108,6 +136,7 @@ Depending on your scenario, FlowRadar will generate:
 - Dependency concentration heatmaps
 - Simulations of squad removal or changes
 - Structural explanations of system behavior
+- Flow time by dependency profile, when work items have dates (`flow_time_summary.json`, `flow_time_by_squad.csv`, `flow_time_by_dependency.png`)
 
 ---
 
@@ -141,7 +170,8 @@ The problem is how the work is structured
 ├── data/raw/example/   # public example dataset
 ├── scripts/            # dataset builders
 ├── src/
-│   ├── analysis/
+│   ├── analysis/       # explain impact, flow time
+│   ├── connectors/     # Jira connector
 │   ├── graph_builder/
 │   ├── metrics/
 │   ├── pipeline/
@@ -278,6 +308,33 @@ impact_score = squads that depend on it, directly or through a chain / (N − 1)
 ```
 
 The simulation also lists which squads are affected directly and which through a chain, and how many item-level dependencies would be blocked. When two squads tie (for example, because they sit in the same dependency cycle), the comparison ranks first the one with more blocked items.
+
+---
+
+## ⏱️ Flow Time and Dependencies
+
+When work items have dates, FlowRadar connects structure to delivery time and answers: *do items that depend on other squads take longer?*
+
+```bash
+lead_time  = resolved_at − created_at
+cycle_time = resolved_at − started_at
+```
+
+Each resolved item falls into one profile:
+
+- **cross squad:** depends on at least one item of another squad  
+- **internal:** depends only on items of its own squad  
+- **none:** depends on nothing  
+
+For each profile FlowRadar reports the median and the 85th percentile, how many times slower it is than items with no dependency, and a Mann-Whitney p-value (a test that does not assume normal distributions, which delivery times never follow).
+
+It also measures, per squad, the lead time of **other squads' items that depend on it**: the cost a squad imposes on the rest of the organization. A Spearman correlation then checks whether more critical squads go with slower dependent items.
+
+Small samples are flagged instead of hidden: groups under 10 items are not compared, and groups under 30 items are reported as indicative.
+
+**Association is not cause.** Items that need other teams may also be larger or more complex. FlowRadar shows where the signal is; confirming the cause takes a conversation with the teams.
+
+**What the example data shows.** In the public Apache Kafka and Cassandra issues, items that depend on another component have a median lead time of 160 days, against 20 days for items with no dependency. Only 12 items fall in that group, so it reads as an indication, not a conclusion.
 
 ---
 

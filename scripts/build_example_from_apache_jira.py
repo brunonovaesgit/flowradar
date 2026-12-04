@@ -6,8 +6,12 @@ the columns `chave` (issue key), `projeto` (project key), `componentes`
 (components separated by "|") and `links` (links separated by "|", each one
 formatted as "<link type>:<entrada|saida>:<other issue key>").
 
+Optional second input: the transitions CSV from the same extraction, with the
+columns `chave`, `data` (timestamp), `campo` (changed field) and `para` (new
+value). It is used to find when work on each issue started.
+
 Output (written to data/raw/example):
-- example_work_items.csv     item_id, team
+- example_work_items.csv     item_id, team, created_at, started_at, resolved_at
 - example_relationships.csv  source_item, target_item
 - example_team_mapping.csv   team, cluster, tribe
 
@@ -27,8 +31,20 @@ Modeling choices:
 - FlowRadar convention: source_item -> target_item means
   "source_item depends on target_item".
 
+- created_at  = issue creation
+- started_at  = first status change out of a waiting status (Open, Triage,
+                Reopened...) into a working one (In Progress, Patch
+                Available...)
+- resolved_at = resolution date, only for issues resolved as "Fixed".
+                Issues closed as duplicate, won't fix and similar are kept
+                as work items but without resolved_at, so they do not
+                distort flow times.
+- Sub-tasks and epics have no resolved_at either: their duration measures
+  a different thing than a deliverable item.
+
 Usage:
-    python scripts/build_example_from_apache_jira.py path/to/itens.csv
+    python scripts/build_example_from_apache_jira.py path/to/itens.csv \
+        --transitions path/to/transicoes.csv
 """
 
 from __future__ import annotations
@@ -41,6 +57,32 @@ import pandas as pd
 BLOCKING_LINK_TYPES = {"Blocker", "Blocked"}
 DEPENDS_ON_LINK_TYPES = {"dependent", "Dependency", "Dependent"}
 TRIBE_NAME = "Apache"
+WAITING_STATUSES = {
+    "Open",
+    "Triage Needed",
+    "Triage",
+    "To Do",
+    "Backlog",
+    "Reopened",
+    "Awaiting Feedback",
+}
+DONE_STATUSES = {"Resolved", "Closed", "Done"}
+EXCLUDED_FROM_FLOW_TIME = {"Sub-task", "Epic"}
+
+
+def _to_iso(series: pd.Series) -> pd.Series:
+    parsed = pd.to_datetime(series, utc=True, errors="coerce")
+    return parsed.dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def find_start_dates(transitions_csv: Path) -> pd.Series:
+    transitions = pd.read_csv(transitions_csv, low_memory=False)
+    status_changes = transitions[transitions["campo"] == "status"].copy()
+    status_changes["data"] = pd.to_datetime(status_changes["data"], utc=True)
+    working = status_changes[
+        ~status_changes["para"].isin(WAITING_STATUSES | DONE_STATUSES)
+    ]
+    return working.groupby("chave")["data"].min()
 
 
 def derive_team(project: str, components: str | float) -> str | None:
@@ -88,7 +130,11 @@ def parse_dependency_links(items: pd.DataFrame) -> pd.DataFrame:
     return relationships.drop_duplicates().reset_index(drop=True)
 
 
-def build_example_dataset(items_csv: Path, output_dir: Path) -> None:
+def build_example_dataset(
+    items_csv: Path,
+    output_dir: Path,
+    transitions_csv: Path | None = None,
+) -> None:
     items = pd.read_csv(items_csv, low_memory=False)
 
     items["team"] = [
@@ -97,8 +143,24 @@ def build_example_dataset(items_csv: Path, output_dir: Path) -> None:
     ]
     items = items.dropna(subset=["team"])
 
+    counts_for_flow_time = (
+        (items["resolucao"] == "Fixed")
+        & ~items["tipo"].isin(EXCLUDED_FROM_FLOW_TIME)
+    )
+
+    items["created_at"] = _to_iso(items["criado"])
+    items["resolved_at"] = _to_iso(
+        items["resolvido"].where(counts_for_flow_time)
+    )
+
+    if transitions_csv is not None:
+        start_dates = find_start_dates(transitions_csv)
+        items["started_at"] = _to_iso(items["chave"].map(start_dates))
+    else:
+        items["started_at"] = None
+
     work_items = (
-        items[["chave", "team"]]
+        items[["chave", "team", "created_at", "started_at", "resolved_at"]]
         .rename(columns={"chave": "item_id"})
         .sort_values("item_id")
         .reset_index(drop=True)
@@ -138,5 +200,6 @@ if __name__ == "__main__":
         type=Path,
         default=Path("data/raw/example"),
     )
+    parser.add_argument("--transitions", type=Path, default=None)
     args = parser.parse_args()
-    build_example_dataset(args.items_csv, args.output)
+    build_example_dataset(args.items_csv, args.output, args.transitions)

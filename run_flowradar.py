@@ -46,6 +46,15 @@ from src.analysis.explain_impact import (
 from src.graph_builder.prepare_dependency_network import (
     export_impact_graph_visual,
 )
+from src.analysis.flow_time import (
+    build_flow_time_summary,
+    build_squad_flow_table,
+    describe_flow_time_summary,
+    export_flow_time_outputs,
+    has_flow_time_data,
+    prepare_flow_items,
+)
+from src.visualizations.flow_time_chart import export_flow_time_chart
 
 from src.metrics.system_metrics import (
     build_system_summary,
@@ -494,6 +503,49 @@ def main(
     )
 
     print("[FlowRadar] ✔ System summary gerado")
+
+    # 11.2 TEMPO DE FLUXO (quando há datas nos work items)
+    if has_flow_time_data(work_items):
+        flow_items = prepare_flow_items(
+            work_items=work_items,
+            squad_relationships=squad_relationships,
+        )
+        squad_flow_table = build_squad_flow_table(
+            flow_items=flow_items,
+            squad_relationships=squad_relationships,
+            structural_metrics=structural_metrics,
+        )
+        flow_time_summary = build_flow_time_summary(
+            flow_items=flow_items,
+            squad_flow_table=squad_flow_table,
+        )
+        export_flow_time_outputs(
+            flow_items=flow_items,
+            squad_flow_table=squad_flow_table,
+            summary=flow_time_summary,
+            output_dir=output_path,
+        )
+        export_flow_time_chart(
+            flow_items=flow_items,
+            output_file=output_path / "flow_time_by_dependency.png",
+        )
+
+        print("[FlowRadar] ✔ Análise de tempo de fluxo gerada")
+        for line in describe_flow_time_summary(flow_time_summary):
+            print(f"  - {line}")
+        print()
+    else:
+        for stale_file in [
+            "flow_time_items.csv",
+            "flow_time_by_squad.csv",
+            "flow_time_summary.json",
+            "flow_time_by_dependency.png",
+        ]:
+            (output_path / stale_file).unlink(missing_ok=True)
+        print(
+            "[FlowRadar] ℹ Sem created_at/resolved_at nos work items: "
+            "análise de tempo de fluxo não executada"
+        )
 
     # 12. SIMULAÇÃO OPCIONAL DE IMPACTO
     report_filename = "flowradar_report.html"

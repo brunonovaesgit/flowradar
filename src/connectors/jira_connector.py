@@ -1,0 +1,589 @@
+"""
+FlowRadar Jira connector.
+
+Reads issues from a Jira site (Cloud or Data Center/Server) and writes the
+FlowRadar input contract:
+
+- work_items.csv     item_id, team, created_at, started_at, resolved_at,
+                     issue_type, status_category
+- relationships.csv  source_item, target_item  (source depends on target)
+- team_mapping.csv   team, cluster, tribe
+
+Only structural data leaves Jira: issue keys, team, dates, issue type and
+dependency links. Titles, descriptions, comments and people are never read.
+
+The output goes to data/raw/prod by default, a folder ignored by git, so
+company data does not end up in the repository by accident.
+
+Authentication (environment variables, never command-line arguments):
+- Jira Cloud:          JIRA_EMAIL and JIRA_TOKEN (API token)
+- Jira Data Center:    JIRA_PAT (personal access token)
+- Public Jira sites:   nothing
+
+Usage:
+    python -m src.connectors.jira_connector \\
+        --url https://your-site.atlassian.net \\
+        --jql "project in (ABC, DEF) AND updated >= -365d"
+
+    # team from a custom field instead of components
+    python -m src.connectors.jira_connector --url ... --jql ... \\
+        --team-field customfield_10001
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterable, Iterator
+
+import pandas as pd
+
+PAGE_SIZE = 100
+LINKED_ISSUES_BATCH = 50
+MAX_RETRIES = 5
+
+DEFAULT_EXCLUDED_RESOLUTIONS = {
+    "Duplicate",
+    "Won't Fix",
+    "Won't Do",
+    "Invalid",
+    "Cannot Reproduce",
+    "Not A Problem",
+    "Abandoned",
+    "Incomplete",
+    "Declined",
+}
+DEFAULT_EXCLUDED_TYPES_FROM_FLOW_TIME = {"Epic"}
+
+
+class EndpointNotAvailable(Exception):
+    """The Jira site does not offer this endpoint (Cloud vs Data Center)."""
+
+
+# ==========================================================
+# HTTP CLIENT
+# ==========================================================
+
+
+class JiraClient:
+    def __init__(
+        self,
+        base_url: str,
+        email: str | None = None,
+        token: str | None = None,
+        personal_access_token: str | None = None,
+        opener: Callable[..., object] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.headers = {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": "flowradar-jira-connector",
+        }
+        if email and token:
+            credentials = base64.b64encode(f"{email}:{token}".encode()).decode()
+            self.headers["Authorization"] = f"Basic {credentials}"
+        elif personal_access_token:
+            self.headers["Authorization"] = f"Bearer {personal_access_token}"
+
+        self._open = opener or urllib.request.urlopen
+        self._sleep = sleep
+        self.uses_classic_search = False
+
+    def request(self, method: str, path: str, body: dict | None = None) -> dict:
+        url = f"{self.base_url}{path}"
+        data = json.dumps(body).encode() if body is not None else None
+
+        for attempt in range(MAX_RETRIES):
+            request = urllib.request.Request(
+                url, data=data, headers=self.headers, method=method
+            )
+            try:
+                with self._open(request, timeout=60) as response:
+                    return json.loads(response.read().decode() or "{}")
+            except urllib.error.HTTPError as error:
+                if error.code == 429 or error.code >= 500:
+                    retry_after = error.headers.get("Retry-After") if error.headers else None
+                    self._sleep(float(retry_after) if retry_after else 2.0 * (attempt + 1))
+                    continue
+                if error.code in (404, 405, 410):
+                    raise EndpointNotAvailable(path) from error
+                detail = error.read().decode(errors="ignore")[:300]
+                raise RuntimeError(f"Jira returned {error.code} for {path}: {detail}") from error
+
+        raise RuntimeError(f"Jira kept failing for {path} after {MAX_RETRIES} attempts")
+
+    def search(
+        self,
+        jql: str,
+        fields: list[str],
+        expand_changelog: bool = True,
+    ) -> Iterator[dict]:
+        """
+        Paginated search. Jira Cloud uses /search/jql with nextPageToken;
+        Data Center/Server uses the classic /search with startAt. The
+        classic API is used automatically when the new one is missing.
+        """
+        if not self.uses_classic_search:
+            try:
+                yield from self._search_cloud(jql, fields, expand_changelog)
+                return
+            except EndpointNotAvailable:
+                self.uses_classic_search = True
+
+        yield from self._search_classic(jql, fields, expand_changelog)
+
+    def _search_cloud(self, jql, fields, expand_changelog) -> Iterator[dict]:
+        next_page_token = None
+        while True:
+            body = {"jql": jql, "fields": fields, "maxResults": PAGE_SIZE}
+            if expand_changelog:
+                body["expand"] = "changelog"
+            if next_page_token:
+                body["nextPageToken"] = next_page_token
+            page = self.request("POST", "/rest/api/2/search/jql", body)
+            yield from page.get("issues", [])
+            next_page_token = page.get("nextPageToken")
+            if not next_page_token or page.get("isLast", False):
+                return
+
+    def _search_classic(self, jql, fields, expand_changelog) -> Iterator[dict]:
+        start_at = 0
+        while True:
+            body = {
+                "jql": jql,
+                "fields": fields,
+                "startAt": start_at,
+                "maxResults": PAGE_SIZE,
+            }
+            if expand_changelog:
+                body["expand"] = ["changelog"]
+            page = self.request("POST", "/rest/api/2/search", body)
+            issues = page.get("issues", [])
+            yield from issues
+            start_at += len(issues)
+            if not issues or start_at >= page.get("total", 0):
+                return
+
+    def status_categories(self) -> dict[str, str]:
+        """Status name -> category key (new, indeterminate, done)."""
+        try:
+            statuses = self.request("GET", "/rest/api/2/status")
+        except EndpointNotAvailable:
+            return {}
+        return {
+            status["name"]: status.get("statusCategory", {}).get("key", "")
+            for status in statuses
+            if isinstance(status, dict) and "name" in status
+        }
+
+    def full_changelog(self, issue_key: str) -> list[dict]:
+        """
+        Search results may cut long changelogs. Jira Cloud offers a
+        paginated endpoint for the full history; Data Center returns it
+        with the issue.
+        """
+        histories: list[dict] = []
+        try:
+            start_at = 0
+            while True:
+                page = self.request(
+                    "GET",
+                    f"/rest/api/2/issue/{urllib.parse.quote(issue_key)}/changelog"
+                    f"?startAt={start_at}&maxResults={PAGE_SIZE}",
+                )
+                values = page.get("values", [])
+                histories.extend(values)
+                start_at += len(values)
+                if not values or page.get("isLast", True):
+                    return histories
+        except EndpointNotAvailable:
+            issue = self.request(
+                "GET",
+                f"/rest/api/2/issue/{urllib.parse.quote(issue_key)}?fields=status&expand=changelog",
+            )
+            return issue.get("changelog", {}).get("histories", [])
+
+
+# ==========================================================
+# TRANSFORMATION (pure functions, no network)
+# ==========================================================
+
+
+@dataclass
+class ConnectorSettings:
+    team_field: str = "components"
+    excluded_resolutions: set[str] = field(
+        default_factory=lambda: set(DEFAULT_EXCLUDED_RESOLUTIONS)
+    )
+    excluded_types_from_flow_time: set[str] = field(
+        default_factory=lambda: set(DEFAULT_EXCLUDED_TYPES_FROM_FLOW_TIME)
+    )
+    tribe: str = "Organization"
+
+
+def required_fields(settings: ConnectorSettings) -> list[str]:
+    fields = [
+        "project",
+        "issuetype",
+        "status",
+        "created",
+        "resolutiondate",
+        "resolution",
+        "issuelinks",
+    ]
+    if settings.team_field not in fields:
+        fields.append(settings.team_field)
+    return fields
+
+
+def _name_of(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, dict):
+        for key in ("name", "value", "title", "displayName", "key"):
+            if value.get(key):
+                return str(value[key]).strip()
+        return None
+    if isinstance(value, list):
+        for element in value:
+            name = _name_of(element)
+            if name:
+                return name
+    return None
+
+
+def extract_team(issue: dict, team_field: str) -> str | None:
+    """
+    Team of an issue, from the configured field. Lists (components,
+    labels, multi-select) use the first value.
+    """
+    fields = issue.get("fields", {})
+    if team_field == "project":
+        return _name_of(fields.get("project", {}).get("key"))
+    return _name_of(fields.get(team_field))
+
+
+def _to_iso(value: str | None) -> str | None:
+    if not value:
+        return None
+    parsed = pd.to_datetime(value, utc=True, errors="coerce")
+    if pd.isna(parsed):
+        return None
+    return parsed.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def find_started_at(histories: Iterable[dict], status_categories: dict[str, str]) -> str | None:
+    """
+    First moment the issue entered a status of the "in progress"
+    category. Without the category map, any move out of the first
+    status counts as a start.
+    """
+    changes = []
+    for history in histories or []:
+        for item in history.get("items", []):
+            if item.get("field") == "status":
+                changes.append((history.get("created"), item.get("toString")))
+
+    changes = [(when, to) for when, to in changes if when]
+    changes.sort(key=lambda change: pd.to_datetime(change[0], utc=True))
+
+    for when, to_status in changes:
+        category = status_categories.get(to_status or "")
+        if category == "indeterminate" or (not status_categories and to_status):
+            return _to_iso(when)
+    return None
+
+
+def extract_dependencies(issue: dict) -> tuple[list[tuple[str, str]], int]:
+    """
+    Dependency pairs (source depends on target) from the issue links.
+
+    The meaning comes from the link's outward description:
+    - "... blocks ..."      : outward issue is blocked by this one
+    - "... depends on ..."  : this issue depends on the outward one
+    Links of other kinds (relates, duplicates, clones) are ignored and
+    counted, so the user can see what was left out.
+    """
+    key = issue.get("key")
+    pairs: list[tuple[str, str]] = []
+    ignored = 0
+
+    for link in issue.get("fields", {}).get("issuelinks", []) or []:
+        outward_text = (link.get("type", {}).get("outward") or "").lower()
+        is_blocks = "block" in outward_text
+        is_depends = "depend" in outward_text and "depended" not in outward_text
+
+        if not (is_blocks or is_depends):
+            ignored += 1
+            continue
+
+        if "outwardIssue" in link:
+            other = link["outwardIssue"].get("key")
+            # this <outward> other
+            pair = (other, key) if is_blocks else (key, other)
+        elif "inwardIssue" in link:
+            other = link["inwardIssue"].get("key")
+            # other <outward> this
+            pair = (key, other) if is_blocks else (other, key)
+        else:
+            continue
+
+        if other and pair[0] != pair[1]:
+            pairs.append(pair)
+
+    return pairs, ignored
+
+
+def parse_issue(
+    issue: dict,
+    settings: ConnectorSettings,
+    status_categories: dict[str, str],
+    in_scope: bool = True,
+) -> dict:
+    fields = issue.get("fields", {})
+    issue_type = _name_of(fields.get("issuetype")) or ""
+    is_subtask = bool((fields.get("issuetype") or {}).get("subtask"))
+    resolution = _name_of(fields.get("resolution"))
+
+    counts_for_flow_time = (
+        in_scope
+        and resolution is not None
+        and resolution not in settings.excluded_resolutions
+        and issue_type not in settings.excluded_types_from_flow_time
+        and not is_subtask
+    )
+
+    status = fields.get("status") or {}
+    status_category = (status.get("statusCategory") or {}).get("key") or status_categories.get(
+        _name_of(status) or "", ""
+    )
+
+    return {
+        "item_id": issue.get("key"),
+        "team": extract_team(issue, settings.team_field),
+        "created_at": _to_iso(fields.get("created")) if in_scope else None,
+        "started_at": (
+            find_started_at(issue.get("changelog", {}).get("histories", []), status_categories)
+            if in_scope
+            else None
+        ),
+        "resolved_at": _to_iso(fields.get("resolutiondate")) if counts_for_flow_time else None,
+        "issue_type": issue_type,
+        "status_category": status_category,
+        "project": (fields.get("project") or {}).get("key"),
+        "in_scope": in_scope,
+    }
+
+
+@dataclass
+class ExtractionReport:
+    issues_in_scope: int = 0
+    linked_issues_outside_scope: int = 0
+    items_without_team: int = 0
+    dependencies: int = 0
+    dependencies_dropped_unknown_item: int = 0
+    links_ignored_not_dependency: int = 0
+
+    def lines(self) -> list[str]:
+        return [
+            f"issues in the JQL scope        : {self.issues_in_scope}",
+            f"linked issues outside the scope: {self.linked_issues_outside_scope} (used only for their team)",
+            f"items without team (dropped)   : {self.items_without_team}",
+            f"dependencies kept              : {self.dependencies}",
+            f"dependencies to unreadable items: {self.dependencies_dropped_unknown_item}",
+            f"links ignored (not dependency) : {self.links_ignored_not_dependency}",
+        ]
+
+
+def build_canonical_tables(
+    issues: list[dict],
+    linked_issues: list[dict],
+    settings: ConnectorSettings,
+    status_categories: dict[str, str],
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, ExtractionReport]:
+    report = ExtractionReport(issues_in_scope=len(issues))
+
+    rows = [parse_issue(issue, settings, status_categories, True) for issue in issues]
+    in_scope_keys = {row["item_id"] for row in rows}
+    rows += [
+        parse_issue(issue, settings, status_categories, False)
+        for issue in linked_issues
+        if issue.get("key") not in in_scope_keys
+    ]
+    report.linked_issues_outside_scope = len(rows) - len(in_scope_keys)
+
+    items = pd.DataFrame(rows).drop_duplicates(subset=["item_id"])
+    report.items_without_team = int(items["team"].isna().sum())
+    items = items.dropna(subset=["team"])
+
+    pairs: list[tuple[str, str]] = []
+    for issue in issues:
+        issue_pairs, ignored = extract_dependencies(issue)
+        pairs.extend(issue_pairs)
+        report.links_ignored_not_dependency += ignored
+
+    relationships = pd.DataFrame(pairs, columns=["source_item", "target_item"]).drop_duplicates()
+    known = set(items["item_id"])
+    readable = relationships["source_item"].isin(known) & relationships["target_item"].isin(known)
+    report.dependencies_dropped_unknown_item = int((~readable).sum())
+    relationships = relationships[readable].sort_values(["source_item", "target_item"])
+    report.dependencies = len(relationships)
+
+    team_mapping = (
+        items.groupby("team")["project"]
+        .agg(lambda projects: Counter(projects.dropna()).most_common(1)[0][0] if projects.notna().any() else "")
+        .reset_index()
+        .rename(columns={"project": "cluster"})
+        .assign(tribe=settings.tribe)
+        .sort_values(["cluster", "team"])
+    )
+
+    work_items = items[
+        [
+            "item_id",
+            "team",
+            "created_at",
+            "started_at",
+            "resolved_at",
+            "issue_type",
+            "status_category",
+        ]
+    ].sort_values("item_id")
+
+    return work_items, relationships, team_mapping, report
+
+
+# ==========================================================
+# ORCHESTRATION
+# ==========================================================
+
+
+def _linked_keys_outside_scope(issues: list[dict]) -> list[str]:
+    in_scope = {issue.get("key") for issue in issues}
+    linked: set[str] = set()
+    for issue in issues:
+        for source, target in extract_dependencies(issue)[0]:
+            linked.update({source, target})
+    return sorted(linked - in_scope)
+
+
+def extract_from_jira(
+    client: JiraClient,
+    jql: str,
+    settings: ConnectorSettings,
+    progress: Callable[[str], None] = print,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, ExtractionReport]:
+    status_categories = client.status_categories()
+    fields = required_fields(settings)
+
+    issues: list[dict] = []
+    for issue in client.search(jql, fields, expand_changelog=True):
+        changelog = issue.get("changelog") or {}
+        histories = changelog.get("histories", [])
+        if changelog.get("total", len(histories)) > len(histories):
+            issue["changelog"] = {"histories": client.full_changelog(issue["key"])}
+        issues.append(issue)
+        if len(issues) % 500 == 0:
+            progress(f"  {len(issues)} issues read")
+
+    progress(f"  {len(issues)} issues read in the JQL scope")
+
+    linked_keys = _linked_keys_outside_scope(issues)
+    linked_issues: list[dict] = []
+    team_only_fields = ["project", "issuetype", settings.team_field]
+    for start in range(0, len(linked_keys), LINKED_ISSUES_BATCH):
+        batch = linked_keys[start : start + LINKED_ISSUES_BATCH]
+        quoted = ", ".join(f'"{key}"' for key in batch)
+        try:
+            linked_issues.extend(
+                client.search(f"key in ({quoted})", team_only_fields, expand_changelog=False)
+            )
+        except RuntimeError:
+            # Jira rejects the whole batch if one key is missing or
+            # unreadable (deleted issue, project without permission).
+            # Retry one by one and keep what can be read.
+            for key in batch:
+                try:
+                    linked_issues.extend(
+                        client.search(f'key = "{key}"', team_only_fields, expand_changelog=False)
+                    )
+                except RuntimeError:
+                    continue
+
+    if linked_keys:
+        progress(f"  {len(linked_issues)} of {len(linked_keys)} linked issues outside the scope read")
+
+    return build_canonical_tables(issues, linked_issues, settings, status_categories)
+
+
+def write_outputs(
+    work_items: pd.DataFrame,
+    relationships: pd.DataFrame,
+    team_mapping: pd.DataFrame,
+    output_dir: Path,
+) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    work_items.to_csv(output_dir / "work_items.csv", index=False)
+    relationships.to_csv(output_dir / "relationships.csv", index=False)
+    team_mapping.to_csv(output_dir / "team_mapping.csv", index=False)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Extract FlowRadar input files from Jira (structure and dates only)."
+    )
+    parser.add_argument("--url", required=True, help="Jira base URL")
+    parser.add_argument("--jql", required=True, help="Which issues to analyze")
+    parser.add_argument(
+        "--team-field",
+        default="components",
+        help="Field that holds the team: components (default), project, labels or a custom field id such as customfield_10001",
+    )
+    parser.add_argument("--output", type=Path, default=Path("data/raw/prod"))
+    parser.add_argument("--tribe", default="Organization", help="Value for the tribe column")
+    args = parser.parse_args(argv)
+
+    client = JiraClient(
+        args.url,
+        email=os.environ.get("JIRA_EMAIL"),
+        token=os.environ.get("JIRA_TOKEN"),
+        personal_access_token=os.environ.get("JIRA_PAT"),
+    )
+    settings = ConnectorSettings(team_field=args.team_field, tribe=args.tribe)
+
+    print(f"[FlowRadar] Reading {args.url}")
+    work_items, relationships, team_mapping, report = extract_from_jira(client, args.jql, settings)
+    write_outputs(work_items, relationships, team_mapping, args.output)
+
+    print("[FlowRadar] Extraction finished")
+    for line in report.lines():
+        print(f"  {line}")
+    print(f"[FlowRadar] Files written to {args.output.resolve()}")
+    print(f"[FlowRadar] Next: python run_flowradar.py --input {args.output}")
+
+    if report.items_without_team and report.items_without_team > report.issues_in_scope / 2:
+        print(
+            f"[FlowRadar] ⚠ Most items have no value in '{args.team_field}'. "
+            "Try another --team-field."
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

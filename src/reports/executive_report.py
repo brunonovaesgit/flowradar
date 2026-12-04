@@ -224,6 +224,81 @@ def _build_system_insight(
     """
 
 
+def _build_flow_time_block(output_path: Path) -> str:
+    """
+    Seção de tempo de fluxo. Só aparece quando a análise foi gerada,
+    ou seja, quando os work items têm datas.
+    """
+    summary_file = output_path / "flow_time_summary.json"
+    if not summary_file.exists():
+        return ""
+
+    summary = _read_json(summary_file)
+    labels = {
+        "cross_squad": "Depends on another squad",
+        "internal": "Depends only on own squad",
+        "none": "No dependency",
+    }
+    sample_labels = {
+        "solid": "solid",
+        "indicative": "indicative (small sample)",
+        "insufficient": "insufficient",
+    }
+
+    rows = []
+    for metric_key, metric_label in [("lead_time", "Lead time"), ("cycle_time", "Cycle time")]:
+        groups = summary.get(metric_key, {}).get("groups", {})
+        for profile in ["cross_squad", "internal", "none"]:
+            group = groups.get(profile)
+            if not group:
+                continue
+            ratio = group.get("times_slower_than_none")
+            p_value = group.get("p_value_vs_none")
+            rows.append(
+                "<tr>"
+                f"<td>{metric_label}</td>"
+                f"<td>{labels[profile]}</td>"
+                f"<td>{group['items']}</td>"
+                f"<td>{group['median_days'] if group['median_days'] is not None else '-'}</td>"
+                f"<td>{group['p85_days'] if group['p85_days'] is not None else '-'}</td>"
+                f"<td>{f'{ratio}x' if ratio is not None else '-'}</td>"
+                f"<td>{p_value if p_value is not None else '-'}</td>"
+                f"<td>{sample_labels[group['sample']]}</td>"
+                "</tr>"
+            )
+
+    insights = "".join(f"<li>{line}</li>" for line in summary.get("insights", []))
+    image_exists = (output_path / "flow_time_by_dependency.png").exists()
+    image_html = (
+        '<img src="flow_time_by_dependency.png" alt="Flow time by dependency" class="chart-image" />'
+        if image_exists
+        else ""
+    )
+
+    return f"""
+        <section class="card">
+            <h2>Flow Time and Dependencies</h2>
+            <p class="section-subtitle">
+                Do items that depend on other squads take longer? Times in days.
+                p-value: Mann-Whitney test against items with no dependency.
+            </p>
+            <ul>{insights}</ul>
+            <table class="flowradar-table">
+                <thead><tr>
+                    <th>Measure</th><th>Group</th><th>Items</th><th>Median</th>
+                    <th>P85</th><th>vs. no dependency</th><th>p-value</th><th>Sample</th>
+                </tr></thead>
+                <tbody>{''.join(rows)}</tbody>
+            </table>
+            {image_html}
+            <p class="section-subtitle">
+                Association, not proof of cause: items that need other teams may also be
+                larger or more complex.
+            </p>
+        </section>
+    """
+
+
 def _get_kpi_color(value: float, metric: str) -> str:
     """
     Define cor baseada no risco do KPI.
@@ -503,6 +578,8 @@ def generate_executive_report(
     top_share_label = _as_percent(
         system_summary.get("top_20pct_dependency_share")
     )
+
+    flow_time_block = _build_flow_time_block(output_path)
 
     # Esse bloco precisa existir sempre, com ou sem simulação.
     system_insight_html = _build_system_insight(
@@ -854,6 +931,8 @@ def generate_executive_report(
             </p>
             {system_insight_html}
         </section>
+
+        {flow_time_block}
 
         <div class="grid-2">
             <section class="card">
