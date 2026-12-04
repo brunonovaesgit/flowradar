@@ -27,18 +27,15 @@ import pandas as pd
 
 def _normalize_series(series: pd.Series) -> pd.Series:
     """
-    Normaliza uma série no intervalo entre 0 e 1.
-
-    Quando todos os valores são iguais, retorna zeros
-    para evitar divisão por zero e manter previsibilidade.
+    Normaliza uma série dividindo pelo máximo (faixa 0 a 1),
+    preservando a proporção entre squads. Máximo zero retorna zeros.
     """
-    minimum_value = series.min()
-    maximum_value = series.max()
+    maximum_value = series.max() if len(series) else 0
 
-    if maximum_value == minimum_value:
+    if not maximum_value or maximum_value <= 0:
         return pd.Series([0.0] * len(series), index=series.index)
 
-    return (series - minimum_value) / (maximum_value - minimum_value)
+    return series.astype(float) / float(maximum_value)
 
 
 def _resolve_system_impact_column(
@@ -148,8 +145,10 @@ def calculate_risk_analysis(
         structural_metrics_table
     )
 
-    in_degree_by_squad = dict(dependency_graph.in_degree())
-    out_degree_by_squad = dict(dependency_graph.out_degree())
+    # Graus ponderados: quantos itens dependem / são dependentes,
+    # e não apenas quantas squads.
+    in_degree_by_squad = dict(dependency_graph.in_degree(weight="weight"))
+    out_degree_by_squad = dict(dependency_graph.out_degree(weight="weight"))
 
     risk_table = pd.DataFrame(
         {

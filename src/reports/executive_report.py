@@ -5,6 +5,11 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.metrics.system_metrics import (
+    classify_coordination_cost,
+    classify_flow_fragility,
+)
+
 
 def _read_json(file_path: Path) -> dict:
     """
@@ -133,13 +138,16 @@ def _build_system_insight(
     # -----------------------------
     # 1. DIAGNÓSTICO DE FRAGILIDADE
     # -----------------------------
-    if flow_fragility_index >= 0.7:
+    ffi_level = classify_flow_fragility(flow_fragility_index)
+    cci_level = classify_coordination_cost(coordination_cost_index)
+
+    if ffi_level == "high":
         fragility = "highly fragile"
         fragility_msg = (
             "The system shows a strong concentration of critical dependencies "
             "in a small number of squads, creating structural fragility."
         )
-    elif flow_fragility_index >= 0.4:
+    elif ffi_level == "moderate":
         fragility = "moderately fragile"
         fragility_msg = (
             "Critical dependencies are partially distributed, but there are "
@@ -155,12 +163,12 @@ def _build_system_insight(
     # -----------------------------
     # 2. DIAGNÓSTICO DE COORDENAÇÃO
     # -----------------------------
-    if coordination_cost_index >= 4:
+    if cci_level == "high":
         coordination_msg = (
             "Coordination cost is high, meaning squads depend heavily on each other "
             "to deliver value."
         )
-    elif coordination_cost_index >= 2:
+    elif cci_level == "moderate":
         coordination_msg = (
             "Coordination cost is moderate, requiring regular alignment between squads."
         )
@@ -172,12 +180,12 @@ def _build_system_insight(
     # -----------------------------
     # 3. IMPLICAÇÃO EXECUTIVA
     # -----------------------------
-    if flow_fragility_index >= 0.4 and coordination_cost_index >= 4:
+    if ffi_level != "low" and cci_level == "high":
         implication = (
             "This combination increases the risk of systemic delays, "
             "as critical squads become overloaded and dependencies amplify coordination overhead."
         )
-    elif flow_fragility_index < 0.4 and coordination_cost_index < 2:
+    elif ffi_level == "low" and cci_level == "low":
         implication = (
             "The system is well balanced, with good autonomy and low structural risk."
         )
@@ -190,9 +198,9 @@ def _build_system_insight(
     # -----------------------------
     # 4. RECOMENDAÇÃO
     # -----------------------------
-    if flow_fragility_index >= 0.7:
+    if ffi_level == "high":
         recommendation = "Reduce dependency concentration and redistribute responsibilities."
-    elif coordination_cost_index >= 4:
+    elif cci_level == "high":
         recommendation = "Simplify dependency chains and improve decoupling between squads."
     else:
         recommendation = "Maintain current structure and monitor dependency evolution."
@@ -221,21 +229,17 @@ def _get_kpi_color(value: float, metric: str) -> str:
     Define cor baseada no risco do KPI.
     """
 
+    level_colors = {
+        "high": "#D62728",  # vermelho
+        "moderate": "#F28E2B",  # laranja
+        "low": "#2CA02C",  # verde
+    }
+
     if metric == "ffi":
-        if value >= 0.7:
-            return "#D62728"  # vermelho
-        elif value >= 0.4:
-            return "#F28E2B"  # laranja
-        else:
-            return "#2CA02C"  # verde
+        return level_colors[classify_flow_fragility(value)]
 
     if metric == "cci":
-        if value >= 4:
-            return "#D62728"
-        elif value >= 2:
-            return "#F28E2B"
-        else:
-            return "#2CA02C"
+        return level_colors[classify_coordination_cost(value)]
 
     return "#4C78A8"
 
@@ -270,6 +274,7 @@ def _build_explain_impact_block(
 
     cascade_count = len(cascade_impact)
     cascade_score = min(cascade_count / 10.0, 1.0)
+    # impact_score já vem entre 0 e 1 (fração de squads afetadas)
     impact_score_normalized = _normalize_impact_score(simulated_impact_score)
 
     explain_score = (
@@ -304,14 +309,16 @@ def _build_explain_impact_block(
             "Atua como ponte relevante entre diferentes partes do fluxo."
         )
 
+    # Convenção: in_degree = squads que dependem desta;
+    # out_degree = squads das quais esta depende.
     if in_degree >= out_degree and in_degree >= 5:
         insights.append(
-            "Alta dependência externa — risco de bloqueio por terceiros."
+            "Alta responsabilidade sistêmica: múltiplas squads dependem desta."
         )
 
     if out_degree > in_degree and out_degree >= 5:
         insights.append(
-            "Alta responsabilidade sistêmica — múltiplas squads dependem desta."
+            "Alta dependência externa: risco de bloqueio por outras squads."
         )
 
     if cascade_count >= 5:
@@ -483,6 +490,18 @@ def generate_executive_report(
     )
     coordination_cost_index = float(
         system_summary.get("coordination_cost_index", 0)
+    )
+
+    def _as_percent(value) -> str:
+        if value is None:
+            return "-"
+        return f"{float(value) * 100:.0f}%"
+
+    external_dependency_ratio_label = _as_percent(
+        system_summary.get("external_dependency_ratio")
+    )
+    top_share_label = _as_percent(
+        system_summary.get("top_20pct_dependency_share")
     )
 
     # Esse bloco precisa existir sempre, com ou sem simulação.
@@ -790,7 +809,7 @@ def generate_executive_report(
                     <div class="kpi-value">{total_squads}</div>
                 </div>
                 <div class="kpi">
-                    <div class="kpi-label">Total dependencies</div>
+                    <div class="kpi-label">Dependencies between squads</div>
                     <div class="kpi-value">{total_dependencies}</div>
                 </div>
                 <div class="kpi">
@@ -812,6 +831,18 @@ def generate_executive_report(
                     <div class="kpi-value" style="color:{_get_kpi_color(coordination_cost_index, 'cci')}">
                         {round(coordination_cost_index, 2)}
                     </div>
+                </div>
+                <div class="kpi">
+                    <div class="kpi-label">Cross-squad dependencies</div>
+                    <div class="kpi-value">{external_dependency_ratio_label}</div>
+                </div>
+                <div class="kpi">
+                    <div class="kpi-label">Effective critical squads</div>
+                    <div class="kpi-value">{system_summary.get("effective_critical_squads", "-")}</div>
+                </div>
+                <div class="kpi">
+                    <div class="kpi-label">Share on top 20% squads</div>
+                    <div class="kpi-value">{top_share_label}</div>
                 </div>
             </div>
         </section>

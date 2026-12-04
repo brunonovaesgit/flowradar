@@ -45,7 +45,7 @@ cd flowradar
 python3 -m venv venv
 source venv/bin/activate  # Linux / Mac
 
-# ou
+# or
 venv\Scripts\activate     # Windows
 ```
 
@@ -59,21 +59,35 @@ pip install -r requirements-dev.txt
 
 ---
 
-▶️ Running
+## ▶️ Running
 
-Run the main analysis:
+The repository ships with a small example dataset built from public Apache Jira data (Kafka and Cassandra). See [`data/raw/example/README.md`](data/raw/example/README.md) for how it was built.
+
+Run the main analysis on the example data:
 ```bash
 python run_flowradar.py
 ```
 
-Run impact simulations: 
+Simulate what happens if one squad stops (repeat for as many squads as you like):
+```bash
+python run_flowradar.py --simulate-squad "Cassandra Legacy"
+```
+
+Compare all simulations you ran:
 ```bash
 python compare_simulations.py
 ```
 
+Run on your own data:
+```bash
+python run_flowradar.py --input path/to/your/folder
+```
+
+Your folder needs three files: `work_items.csv` (`item_id`, `team`), `relationships.csv` (`source_item`, `target_item`, meaning *source depends on target*) and `team_mapping.csv` (`team`, `cluster`, `tribe`). Everything under `data/raw/` except the example is ignored by git, so your data stays local.
+
 ---
 
-🧪 Testing
+## 🧪 Testing
 
 Run all tests:
 ```bash
@@ -85,11 +99,11 @@ Run with more detailed output:
 pytest -vv
 ```
 
-📊 What you get
+## 📊 What you get
 
 Depending on your scenario, FlowRadar will generate:
 
-- Dependency network (graph.json)
+- Dependency network between squads (`squad_relationships.csv`, `dependency_graph.png`)
 - Impact ranking (who actually matters in the flow)
 - Dependency concentration heatmaps
 - Simulations of squad removal or changes
@@ -97,7 +111,7 @@ Depending on your scenario, FlowRadar will generate:
 
 ---
 
-📈 What you start to see
+## 📈 What you start to see
 
 After using FlowRadar, some things become pretty clear:
 
@@ -108,7 +122,7 @@ After using FlowRadar, some things become pretty clear:
 
 ---
 
-⚠️ The necessary discomfort
+## ⚠️ The necessary discomfort
 
 FlowRadar won’t give you comfortable answers.
 
@@ -120,10 +134,12 @@ The problem is how the work is structured
 
 ---
 
-📊 Project structure
+## 📊 Project structure
 
 ```bash
 .
+├── data/raw/example/   # public example dataset
+├── scripts/            # dataset builders
 ├── src/
 │   ├── analysis/
 │   ├── graph_builder/
@@ -160,8 +176,11 @@ G = (V,E)
 
 Where:
 
-- `V` = set of nodes  
-- `E` = set of dependencies  
+- `V` = set of squads  
+- `E` = set of dependencies, where `A → B` means **A depends on B**  
+- each edge has a `weight` = number of item-level dependencies behind it  
+
+Dependencies between items of the same squad are **internal**: they do not need coordination with another team, so they are kept out of the network metrics and reported separately.
 
 This allows us to move from isolated metrics to **system-level analysis**.
 
@@ -169,48 +188,57 @@ This allows us to move from isolated metrics to **system-level analysis**.
 
 ## ⚠️ Criticality
 
-Each node can be evaluated based on its structural importance.
+Each squad gets a structural criticality score:
 
-A simplified formulation:
 ```bash
-Cᵢ = α · InDegreeᵢ + β · BetweennessCentralityᵢ
+Cᵢ = 0.40 · ReceivedDependenciesᵢ + 0.35 · Betweennessᵢ + 0.25 · PageRankᵢ
 ```
 
 Where:
 
-- `InDegree` captures how many depend on the node  
-- `Betweenness` captures how much flow passes through it  
+- `ReceivedDependencies` = how many item-level dependencies from other squads land on this squad (weighted in-degree)  
+- `Betweenness` = how often the squad sits on the path between other squads (path length = 1 / weight)  
+- `PageRank` = influence through chains of dependency (weighted)  
+
+Each term is divided by the highest value in the organization, so `Cᵢ` is relative: it compares squads within the same analysis, not across organizations.
 
 High criticality indicates potential bottlenecks.
 
 ---
 
 ## 🔥 Flow Fragility Index (FFI)
+
+How concentrated the received dependencies are. It is the normalized Herfindahl-Hirschman index:
+
 ```bash
-FFI = Σ(Cᵢ²) / Σ(Cᵢ)
+sᵢ  = received dependencies of squad i / all dependencies
+HHI = Σ sᵢ²
+FFI = (HHI − 1/N) / (1 − 1/N)
 ```
 
-### What it measures
+`FFI = 0` means dependencies are spread evenly across all squads. `FFI = 1` means every dependency lands on a single squad.
 
-The concentration of critical dependencies in the system.
+FlowRadar also reports two easier readings of the same idea:
+
+- **Effective critical squads** = `1 / HHI`. A value of 3 means dependencies behave as if they were shared equally by 3 squads.  
+- **Share on top 20% squads** = fraction of dependencies received by the top 20% squads.  
 
 ### Interpretation
-```bash
-| Range      | Meaning                      |
-|------------|------------------------------|
-| < 0.3      | Distributed (low fragility)  |
-| 0.3 – 0.6  | Moderate concentration       |
-| > 0.6      | High fragility               |
-```
-### Insight
 
-A high FFI means the system depends heavily on a few nodes, increasing systemic risk.
+| Range         | Meaning                      |
+|---------------|------------------------------|
+| < 0.15        | Distributed (low fragility)  |
+| 0.15 – 0.25   | Moderate concentration       |
+| ≥ 0.25        | High fragility               |
+
+The ranges follow the usual HHI bands for concentration. They are a starting point and still need calibration with real team data.
 
 ---
 
 ## 🔄 Coordination Cost Index (CCI)
+
 ```bash
-CCI = Σ(dependencies) / N
+CCI = number of (A depends on B) squad pairs, A ≠ B / N
 ```
 
 Where:
@@ -219,33 +247,51 @@ Where:
 
 ### What it measures
 
-The average coordination effort required per squad.
+On average, how many other squads each squad depends on to deliver.
 
 ### Interpretation
-```bash
+
 | Range  | Meaning                     |
 |--------|-----------------------------|
 | < 2    | Low coordination            |
 | 2 – 4  | Moderate                    |
-| > 4    | High coordination overhead  |
-```
-### Insight
+| ≥ 4    | High coordination overhead  |
 
-Higher CCI means more alignment, more communication, and slower flow.
+---
+
+## 🔀 External Dependency Ratio
+
+```bash
+EDR = dependencies between squads / (between squads + internal)
+```
+
+The share of dependencies that crosses a team boundary. `0.7` means 70% of the dependencies require coordinating with another team.
+
+---
+
+## 💥 Impact Simulation
+
+"If this squad stops or falls behind, who feels it?"
+
+```bash
+impact_score = squads that depend on it, directly or through a chain / (N − 1)
+```
+
+The simulation also lists which squads are affected directly and which through a chain, and how many item-level dependencies would be blocked. When two squads tie (for example, because they sit in the same dependency cycle), the comparison ranks first the one with more blocked items.
 
 ---
 
 ## 🌐 System Behavior
 
 By combining FFI and CCI, we can characterize the system:
-```bash
+
 | Scenario             | Interpretation             |
 |----------------------|----------------------------|
 | High FFI + High CCI  | Fragile and overloaded     |
 | Low FFI + Low CCI    | Resilient and autonomous   |
 | High FFI + Low CCI   | Centralized but efficient  |
 | Low FFI + High CCI   | Distributed but complex    |
-```
+
 ---
 
 ## 📊 Example Output
@@ -291,7 +337,7 @@ It is:
 
 For a deeper explanation and narrative context:
 
-👉 [(https://medium.com/@brunonovaesbr/flowradar-hidden-architecture-of-flow-461e96d42ddd)](https://medium.com/@brunonovaesbr/flowradar-hidden-architecture-of-flow-461e96d42ddd)
+👉 [FlowRadar: the hidden architecture of flow](https://medium.com/@brunonovaesbr/flowradar-hidden-architecture-of-flow-461e96d42ddd)
 
 ---
 

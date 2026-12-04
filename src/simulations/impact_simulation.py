@@ -65,44 +65,54 @@ def measure_global_connectivity_metrics(dependency_graph: nx.DiGraph) -> dict:
     }
 
 
+def find_affected_squads(
+    dependency_graph: nx.DiGraph,
+    squad: str,
+) -> dict[str, list[str]]:
+    """
+    Encontra quem é afetado se uma squad parar.
+
+    Com A -> B significando "A depende de B":
+    - diretamente afetadas: squads com aresta apontando para a squad
+    - indiretamente afetadas: squads que dependem dela por uma cadeia
+      (A depende de B, que depende da squad)
+    """
+    if squad not in dependency_graph:
+        return {"direct": [], "indirect": []}
+
+    direct = set(dependency_graph.predecessors(squad))
+    all_dependents = nx.ancestors(dependency_graph, squad)
+    direct.discard(squad)
+    all_dependents.discard(squad)
+
+    return {
+        "direct": sorted(direct),
+        "indirect": sorted(all_dependents - direct),
+    }
+
+
 def calculate_impact_score(
-    original_graph: nx.DiGraph,
-    simulated_graph: nx.DiGraph,
+    dependency_graph: nx.DiGraph,
+    squad: str,
 ) -> float:
     """
-    Calcula impacto sistêmico com base em:
-    - variação no número de componentes conectados
-    - variação no tamanho do maior componente
-    - variação da betweenness centrality média
+    Impacto sistêmico da parada de uma squad, entre 0 e 1.
 
-    Quanto maior o score, maior a disrupção estrutural causada
-    pela remoção da squad.
+    Fórmula:
+        impact_score = squads afetadas (direta ou indiretamente) / (N - 1)
+
+    Leitura: 0.4 significa que 40% das outras squads têm trabalho que
+    depende, em algum ponto da cadeia, desta squad.
     """
-    original_connectivity = measure_global_connectivity_metrics(original_graph)
-    simulated_connectivity = measure_global_connectivity_metrics(simulated_graph)
+    total_other_squads = dependency_graph.number_of_nodes() - 1
 
-    connected_components_delta = abs(
-        simulated_connectivity["number_of_connected_components"]
-        - original_connectivity["number_of_connected_components"]
-    )
+    if squad not in dependency_graph or total_other_squads <= 0:
+        return 0.0
 
-    largest_component_delta = abs(
-        original_connectivity["largest_connected_component_size"]
-        - simulated_connectivity["largest_connected_component_size"]
-    )
+    affected = find_affected_squads(dependency_graph, squad)
+    affected_count = len(affected["direct"]) + len(affected["indirect"])
 
-    average_betweenness_delta = abs(
-        original_connectivity["average_betweenness_centrality"]
-        - simulated_connectivity["average_betweenness_centrality"]
-    )
-
-    impact_score = (
-        connected_components_delta * 2.0
-        + largest_component_delta * 0.5
-        + average_betweenness_delta * 5.0
-    )
-
-    return round(impact_score, 4)
+    return round(affected_count / total_other_squads, 4)
 
 
 def simulate_squad_removal_impact(
@@ -110,7 +120,10 @@ def simulate_squad_removal_impact(
     squad_to_remove: str,
 ) -> dict:
     """
-    Simula o impacto estrutural da remoção de uma squad.
+    Simula o impacto estrutural da parada de uma squad.
+
+    A ideia não é sugerir remoção literal de time, e sim responder:
+    "se esta squad atrasar ou parar, quem mais sente?".
     """
     original_graph = dependency_graph.copy()
     simulated_graph = dependency_graph.copy()
@@ -120,7 +133,14 @@ def simulate_squad_removal_impact(
         original_graph
     )
 
-    if simulated_graph.has_node(squad_to_remove):
+    affected = find_affected_squads(original_graph, squad_to_remove)
+    impact_score = calculate_impact_score(original_graph, squad_to_remove)
+
+    blocked_item_dependencies = 0
+    if original_graph.has_node(squad_to_remove):
+        blocked_item_dependencies = int(
+            original_graph.in_degree(squad_to_remove, weight="weight")
+        )
         simulated_graph.remove_node(squad_to_remove)
 
     simulated_metrics = measure_graph_structure(simulated_graph)
@@ -128,14 +148,16 @@ def simulate_squad_removal_impact(
         simulated_graph
     )
 
-    impact_score = calculate_impact_score(
-        original_graph=original_graph,
-        simulated_graph=simulated_graph,
-    )
+    affected_nodes = affected["direct"] + affected["indirect"]
 
     impact = {
         "removed_squad": squad_to_remove,
         "impact_score": impact_score,
+        "directly_affected_squads": affected["direct"],
+        "indirectly_affected_squads": affected["indirect"],
+        "affected_nodes_count": len(affected_nodes),
+        "remaining_nodes_count": simulated_metrics["number_of_nodes"],
+        "blocked_item_dependencies": blocked_item_dependencies,
         "original_metrics": original_metrics,
         "original_connectivity_metrics": original_connectivity_metrics,
         "simulated_metrics": simulated_metrics,

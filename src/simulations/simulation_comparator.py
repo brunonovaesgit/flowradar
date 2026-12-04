@@ -77,6 +77,7 @@ def calculate_simulation_comparison(output_dir: str | Path) -> pd.DataFrame:
                 "severity",
                 "affected_nodes",
                 "remaining_nodes",
+                "blocked_item_dependencies",
                 "notes",
             ]
         )
@@ -120,6 +121,10 @@ def calculate_simulation_comparison(output_dir: str | Path) -> pd.DataFrame:
             0,
         )
 
+        blocked_item_dependencies = int(
+            payload.get("blocked_item_dependencies", 0) or 0
+        )
+
         # Se vier lista em vez de contagem
         if isinstance(affected_nodes, list):
             affected_nodes = len(affected_nodes)
@@ -142,12 +147,15 @@ def calculate_simulation_comparison(output_dir: str | Path) -> pd.DataFrame:
                 "severity": severity,
                 "affected_nodes": int(affected_nodes),
                 "remaining_nodes": int(remaining_nodes),
+                "blocked_item_dependencies": blocked_item_dependencies,
                 "notes": note,
             }
         )
 
+    # Empate no impact_score (ex.: squads num mesmo ciclo de dependência)
+    # é desempatado pelo volume de itens que dependem da squad.
     comparison = pd.DataFrame(rows).sort_values(
-        by="impact_score",
+        by=["impact_score", "blocked_item_dependencies"],
         ascending=False,
     ).reset_index(drop=True)
 

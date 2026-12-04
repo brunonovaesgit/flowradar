@@ -1,0 +1,60 @@
+team,cluster,tribe
+Cassandra Accord,CASSANDRA,Apache
+Cassandra Analytics Library,CASSANDRA,Apache
+Cassandra Build,CASSANDRA,Apache
+Cassandra CI,CASSANDRA,Apache
+Cassandra CQL,CASSANDRA,Apache
+Cassandra Client,CASSANDRA,Apache
+Cassandra Cluster,CASSANDRA,Apache
+Cassandra Consistency,CASSANDRA,Apache
+Cassandra Dependencies,CASSANDRA,Apache
+Cassandra Documentation,CASSANDRA,Apache
+Cassandra Feature,CASSANDRA,Apache
+Cassandra Jamm,CASSANDRA,Apache
+Cassandra Legacy,CASSANDRA,Apache
+Cassandra Local,CASSANDRA,Apache
+Cassandra Messaging,CASSANDRA,Apache
+Cassandra Observability,CASSANDRA,Apache
+Cassandra Packaging,CASSANDRA,Apache
+Cassandra Test,CASSANDRA,Apache
+Cassandra Tool,CASSANDRA,Apache
+Cassandra Transactional Cluster Metadata,CASSANDRA,Apache
+Cassandra Virtual Tables,CASSANDRA,Apache
+Kafka Tiered-Storage,KAFKA,Apache
+Kafka admin,KAFKA,Apache
+Kafka build,KAFKA,Apache
+Kafka cilents,KAFKA,Apache
+Kafka clients,KAFKA,Apache
+Kafka compression,KAFKA,Apache
+Kafka config,KAFKA,Apache
+Kafka connect,KAFKA,Apache
+Kafka consumer,KAFKA,Apache
+Kafka controller,KAFKA,Apache
+Kafka core,KAFKA,Apache
+Kafka docker,KAFKA,Apache
+Kafka docs,KAFKA,Apache
+Kafka documentation,KAFKA,Apache
+Kafka generator,KAFKA,Apache
+Kafka group-coordinator,KAFKA,Apache
+Kafka kip,KAFKA,Apache
+Kafka kraft,KAFKA,Apache
+Kafka log,KAFKA,Apache
+Kafka log cleaner,KAFKA,Apache
+Kafka logging,KAFKA,Apache
+Kafka metrics,KAFKA,Apache
+Kafka mirrormaker,KAFKA,Apache
+Kafka network,KAFKA,Apache
+Kafka offset manager,KAFKA,Apache
+Kafka packaging,KAFKA,Apache
+Kafka producer,KAFKA,Apache
+Kafka protocol,KAFKA,Apache
+Kafka release,KAFKA,Apache
+Kafka replication,KAFKA,Apache
+Kafka security,KAFKA,Apache
+Kafka streams,KAFKA,Apache
+Kafka streams-test-utils,KAFKA,Apache
+Kafka system tests,KAFKA,Apache
+Kafka tools,KAFKA,Apache
+Kafka unit tests,KAFKA,Apache
+Kafka website,KAFKA,Apache
+Kafka zkclient,KAFKA,Apache
