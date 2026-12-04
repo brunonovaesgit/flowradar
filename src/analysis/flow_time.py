@@ -155,9 +155,8 @@ def summarize_dependency_delay(
             comparable = size >= MIN_GROUP_SIZE and len(baseline) >= MIN_GROUP_SIZE
             if comparable and baseline_median and baseline_median > 0:
                 group["times_slower_than_none"] = _clean(median / baseline_median)
-                group["p_value_vs_none"] = _clean(
-                    mannwhitneyu(values, baseline, alternative="two-sided").pvalue,
-                    4,
+                group["p_value_vs_none"] = float(
+                    f"{mannwhitneyu(values, baseline, alternative='two-sided').pvalue:.3g}"
                 )
                 group["significant"] = bool(
                     group["p_value_vs_none"] < SIGNIFICANCE_LEVEL
@@ -168,6 +167,76 @@ def summarize_dependency_delay(
                 group["significant"] = False
 
         result["groups"][profile] = group
+
+    return result
+
+
+def summarize_within_team(
+    flow_items: pd.DataFrame,
+    metric: str = "lead_time_days",
+) -> dict:
+    """
+    Compara itens com e sem dependência de outra squad DENTRO de cada time.
+
+    A comparação geral mistura times com ritmos diferentes: se o time mais
+    lento também é o que mais depende de outros, a média geral exagera o
+    efeito da dependência (paradoxo de Simpson). Aqui cada time é comparado
+    só com ele mesmo.
+
+    Resultado consolidado:
+    - teams_compared: times com pelo menos MIN_GROUP_SIZE itens em cada grupo
+    - teams_slower: times em que quem depende de outra squad é mais lento
+    - weighted_ratio: média geométrica das razões, ponderada pelo número de
+      itens com dependência de cada time
+    """
+    teams: list[dict] = []
+    skipped = 0
+
+    for team, team_items in flow_items.groupby("team"):
+        cross = team_items.loc[team_items["dependency_profile"] == "cross_squad", metric].dropna()
+        none = team_items.loc[team_items["dependency_profile"] == "none", metric].dropna()
+
+        if len(cross) == 0:
+            continue
+        if len(cross) < MIN_GROUP_SIZE or len(none) < MIN_GROUP_SIZE:
+            skipped += 1
+            continue
+
+        none_median = none.median()
+        if not none_median or none_median <= 0:
+            skipped += 1
+            continue
+
+        p_value = mannwhitneyu(cross, none, alternative="two-sided").pvalue
+        teams.append(
+            {
+                "team": str(team),
+                "cross_squad_items": int(len(cross)),
+                "no_dependency_items": int(len(none)),
+                "cross_squad_median_days": _clean(cross.median()),
+                "no_dependency_median_days": _clean(none_median),
+                "times_slower": _clean(cross.median() / none_median),
+                "p_value": float(f"{p_value:.3g}"),
+                "significant": bool(p_value < SIGNIFICANCE_LEVEL),
+            }
+        )
+
+    result = {
+        "metric": metric,
+        "teams_compared": len(teams),
+        "teams_skipped_small_sample": skipped,
+        "teams_slower": sum(1 for team in teams if (team["times_slower"] or 0) > 1),
+        "teams_significant": sum(1 for team in teams if team["significant"]),
+        "weighted_ratio": None,
+        "teams": sorted(teams, key=lambda team: -team["cross_squad_items"]),
+    }
+
+    if teams:
+        weights = [team["cross_squad_items"] for team in teams]
+        logs = [math.log(team["times_slower"]) for team in teams]
+        result["weighted_ratio"] = _clean(
+            math.exp(sum(w * l for w, l in zip(weights, logs)) / sum(weights))
+        )
 
     return result
 
@@ -277,6 +346,7 @@ def build_flow_time_summary(
         "resolved_items": int(resolved.sum()),
         "items_with_cycle_time": int(flow_items["cycle_time_days"].notna().sum()),
         "lead_time": summarize_dependency_delay(flow_items, "lead_time_days"),
+        "lead_time_within_team": summarize_within_team(flow_items, "lead_time_days"),
         "cycle_time": summarize_dependency_delay(flow_items, "cycle_time_days"),
         "criticality_vs_dependent_lead_time": correlate_criticality_with_delay(
             squad_flow_table
@@ -293,6 +363,32 @@ def describe_flow_time_summary(summary: dict) -> list[str]:
     lead = summary["lead_time"]["groups"]
     cross = lead["cross_squad"]
     none = lead["none"]
+
+    within = summary.get("lead_time_within_team")
+    if within and within["teams_compared"]:
+        compared = within["teams_compared"]
+        lines.append(
+            f"Within the same team, items that depend on another squad are slower in "
+            f"{within['teams_slower']} of {compared} team(s) with enough data "
+            f"(weighted {within['weighted_ratio']}x; statistically significant in "
+            f"{within['teams_significant']})."
+        )
+        pooled_ratio = cross.get("times_slower_than_none")
+        if (
+            pooled_ratio
+            and pooled_ratio > 1.5
+            and (within["weighted_ratio"] or 0) < 1.2
+        ):
+            lines.append(
+                "The overall difference below comes mostly from differences between "
+                "teams, not from the dependencies themselves."
+            )
+    elif within is not None and cross["sample"] != "insufficient":
+        lines.append(
+            f"No team has at least {MIN_GROUP_SIZE} resolved items in each group "
+            "(depends on another squad / no dependency): the comparison below mixes "
+            "teams that may simply work at different paces."
+        )
 
     if cross["sample"] == "insufficient":
         lines.append(

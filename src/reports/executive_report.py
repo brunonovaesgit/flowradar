@@ -224,6 +224,74 @@ def _build_system_insight(
     """
 
 
+def _format_p_value(p_value) -> str:
+    if p_value is None:
+        return "-"
+    if float(p_value) < 0.0001:
+        return "&lt; 0.0001"
+    return f"{float(p_value):.4f}"
+
+
+def _build_trend_block(output_path: Path) -> str:
+    insights_file = output_path / "system_trend_insights.json"
+    if not insights_file.exists():
+        return ""
+
+    payload = _read_json(insights_file)
+    insights = "".join(f"<li>{line}</li>" for line in payload.get("insights", []))
+    image_html = (
+        '<img src="system_trend.png" alt="System indices over time" class="chart-image" />'
+        if (output_path / "system_trend.png").exists()
+        else ""
+    )
+
+    return f"""
+        <section class="card">
+            <h2>System Indices Over Time</h2>
+            <p class="section-subtitle">
+                Fragility, coordination cost and cross-squad dependencies per {payload.get("period", "period")}.
+                Full table in system_trend.csv.
+            </p>
+            <ul>{insights}</ul>
+            {image_html}
+        </section>
+    """
+
+
+def _build_group_block(output_path: Path) -> str:
+    """
+    Seção de clusters e tribos: as fronteiras atuais seguem as
+    dependências reais?
+    """
+    summary_file = output_path / "group_summary.json"
+    if not summary_file.exists():
+        return ""
+
+    summary = _read_json(summary_file)
+    insights = "".join(
+        f"<li>{line}</li>"
+        for level in ("cluster", "tribe")
+        for line in summary.get(level, {}).get("insights", [])
+    )
+    cluster_table = _read_csv(output_path / "cluster_metrics.csv")
+
+    return f"""
+        <section class="card">
+            <h2>Clusters and Tribes</h2>
+            <p class="section-subtitle">
+                Do the current boundaries follow how work actually depends?
+                Dependencies counted between items of different squads.
+            </p>
+            <ul>{insights}</ul>
+            {_build_table_html(cluster_table, max_rows=15)}
+            <p class="section-subtitle">
+                suggested_grouping.csv groups squads by their real dependencies. It is a mirror
+                of how work flows today, not a reorganization proposal.
+            </p>
+        </section>
+    """
+
+
 def _build_flow_time_block(output_path: Path) -> str:
     """
     Seção de tempo de fluxo. Só aparece quando a análise foi gerada,
@@ -262,12 +330,45 @@ def _build_flow_time_block(output_path: Path) -> str:
                 f"<td>{group['median_days'] if group['median_days'] is not None else '-'}</td>"
                 f"<td>{group['p85_days'] if group['p85_days'] is not None else '-'}</td>"
                 f"<td>{f'{ratio}x' if ratio is not None else '-'}</td>"
-                f"<td>{p_value if p_value is not None else '-'}</td>"
+                f"<td>{_format_p_value(p_value)}</td>"
                 f"<td>{sample_labels[group['sample']]}</td>"
                 "</tr>"
             )
 
     insights = "".join(f"<li>{line}</li>" for line in summary.get("insights", []))
+
+    within = summary.get("lead_time_within_team", {})
+    within_rows = "".join(
+        "<tr>"
+        f"<td>{team['team']}</td>"
+        f"<td>{team['cross_squad_items']}</td>"
+        f"<td>{team['cross_squad_median_days']}</td>"
+        f"<td>{team['no_dependency_items']}</td>"
+        f"<td>{team['no_dependency_median_days']}</td>"
+        f"<td>{team['times_slower']}x</td>"
+        f"<td>{_format_p_value(team['p_value'])}</td>"
+        "</tr>"
+        for team in within.get("teams", [])
+    )
+    within_html = (
+        f"""
+            <h3>Same team comparison (lead time)</h3>
+            <p class="section-subtitle">
+                Each team compared only with itself, so differences in pace between teams
+                do not inflate the effect. Teams need at least 10 items in each group.
+            </p>
+            <table class="flowradar-table">
+                <thead><tr>
+                    <th>Team</th><th>Items depending on another squad</th><th>Median</th>
+                    <th>Items with no dependency</th><th>Median</th><th>Ratio</th><th>p-value</th>
+                </tr></thead>
+                <tbody>{within_rows}</tbody>
+            </table>
+        """
+        if within_rows
+        else ""
+    )
+
     image_exists = (output_path / "flow_time_by_dependency.png").exists()
     image_html = (
         '<img src="flow_time_by_dependency.png" alt="Flow time by dependency" class="chart-image" />'
@@ -290,6 +391,7 @@ def _build_flow_time_block(output_path: Path) -> str:
                 </tr></thead>
                 <tbody>{''.join(rows)}</tbody>
             </table>
+            {within_html}
             {image_html}
             <p class="section-subtitle">
                 Association, not proof of cause: items that need other teams may also be
@@ -579,7 +681,27 @@ def generate_executive_report(
         system_summary.get("top_20pct_dependency_share")
     )
 
+    partial_squads = system_summary.get("partial_scope_squads") or []
+    partial_scope_block = (
+        f"""
+        <section class="card" style="border-left: 4px solid #F28E2B;">
+            <h2>Partial scope</h2>
+            <p>
+                {len(partial_squads)} squad(s) appear only through links with the extracted
+                scope: {", ".join(partial_squads)}. Their dependencies with the rest of the
+                organization were not read, so the criticality ranking and the system indices
+                describe this slice, not the whole organization. Flow times compare items
+                within the same team and are not affected.
+            </p>
+        </section>
+        """
+        if partial_squads
+        else ""
+    )
+
     flow_time_block = _build_flow_time_block(output_path)
+    group_block = _build_group_block(output_path)
+    trend_block = _build_trend_block(output_path)
 
     # Esse bloco precisa existir sempre, com ou sem simulação.
     system_insight_html = _build_system_insight(
@@ -924,6 +1046,8 @@ def generate_executive_report(
             </div>
         </section>
 
+        {partial_scope_block}
+
         <section class="card">
             <h2>System Overview</h2>
             <p class="section-subtitle">
@@ -933,6 +1057,10 @@ def generate_executive_report(
         </section>
 
         {flow_time_block}
+
+        {group_block}
+
+        {trend_block}
 
         <div class="grid-2">
             <section class="card">

@@ -178,10 +178,30 @@ def compute_external_dependency_ratio(dependency_graph: nx.DiGraph) -> float:
     return float(external / (external + internal))
 
 
+def find_partial_scope_squads(work_items: pd.DataFrame | None) -> list[str]:
+    """
+    Squads vistas só através de links: nenhum item delas está no escopo
+    da extração (coluna in_scope do conector Jira).
+
+    Para essas squads o FlowRadar só enxerga as dependências que tocam o
+    escopo. As dependências delas com o resto da organização ficam
+    invisíveis, então rankings e índices tendem a colocar as squads do
+    escopo no centro da rede.
+    """
+    if work_items is None or "in_scope" not in work_items.columns:
+        return []
+
+    in_scope = work_items["in_scope"].astype(str).str.lower().isin({"true", "1", "yes"})
+    teams_in_scope = set(work_items.loc[in_scope, "team"].astype(str))
+    all_teams = set(work_items["team"].dropna().astype(str))
+    return sorted(all_teams - teams_in_scope)
+
+
 def build_system_summary(
     dependency_graph: nx.DiGraph,
     structural_metrics_table: pd.DataFrame,
     top_ratio: float = 0.20,
+    work_items: pd.DataFrame | None = None,
 ) -> dict:
     """
     Consolida um resumo sistêmico do FlowRadar.
@@ -231,6 +251,7 @@ def build_system_summary(
         ),
         "top_bottleneck": top_bottleneck,
         "top_bottleneck_score": round(top_bottleneck_score, 4),
+        "partial_scope_squads": find_partial_scope_squads(work_items),
     }
 
 

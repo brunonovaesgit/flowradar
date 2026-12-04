@@ -55,6 +55,14 @@ from src.analysis.flow_time import (
     prepare_flow_items,
 )
 from src.visualizations.flow_time_chart import export_flow_time_chart
+from src.metrics.cluster_metrics import export_group_outputs
+from src.metrics.trend_metrics import (
+    build_trend_table,
+    describe_trend,
+    export_trend_chart,
+)
+
+TREND_FREQUENCIES = {"month": "M", "quarter": "Q", "year": "Y"}
 
 from src.metrics.system_metrics import (
     build_system_summary,
@@ -315,6 +323,7 @@ def main(
     input_dir: str | None = None,
     mode: str | None = None,
     simulate_squad: str | None = None,
+    trend_period: str = "quarter",
 ) -> None:
     input_path = resolve_input_directory(
         input_dir=input_dir,
@@ -495,6 +504,7 @@ def main(
         dependency_graph=dependency_graph,
         structural_metrics_table=structural_metrics,
         top_ratio=0.20,
+        work_items=work_items,
     )
 
     export_system_summary(
@@ -503,6 +513,33 @@ def main(
     )
 
     print("[FlowRadar] ✔ System summary gerado")
+
+    partial_squads = system_summary["partial_scope_squads"]
+    if partial_squads:
+        print(
+            f"[FlowRadar] ⚠ Escopo parcial: {len(partial_squads)} squad(s) aparecem só "
+            f"por links com o escopo extraído ({', '.join(partial_squads[:8])}"
+            f"{'...' if len(partial_squads) > 8 else ''})."
+        )
+        print(
+            "  As dependências delas com o resto da organização não foram lidas. "
+            "Ranking e índices sistêmicos valem só para o recorte; os tempos de "
+            "fluxo, que comparam itens do mesmo time, não são afetados."
+        )
+        print()
+
+    # 11.1.1 CLUSTERS E TRIBOS
+    group_summary = export_group_outputs(
+        dependency_graph=dependency_graph,
+        team_mapping=team_mapping,
+        output_dir=output_path,
+    )
+
+    print("[FlowRadar] ✔ Análise por cluster e tribo gerada")
+    for level in ("cluster", "tribe"):
+        for line in group_summary[level]["insights"]:
+            print(f"  - {line}")
+    print()
 
     # 11.2 TEMPO DE FLUXO (quando há datas nos work items)
     if has_flow_time_data(work_items):
@@ -546,6 +583,31 @@ def main(
             "[FlowRadar] ℹ Sem created_at/resolved_at nos work items: "
             "análise de tempo de fluxo não executada"
         )
+
+    # 11.3 EVOLUÇÃO NO TEMPO (quando há created_at)
+    trend = build_trend_table(
+        work_items=work_items,
+        squad_relationships=squad_relationships,
+        frequency=TREND_FREQUENCIES[trend_period],
+    )
+    for stale_file in ["system_trend.csv", "system_trend.png", "system_trend_insights.json"]:
+        (output_path / stale_file).unlink(missing_ok=True)
+
+    if not trend.empty:
+        trend.to_csv(output_path / "system_trend.csv", index=False, encoding="utf-8-sig")
+        export_trend_chart(trend, output_path / "system_trend.png")
+        trend_insights = describe_trend(trend)
+        with (output_path / "system_trend_insights.json").open("w", encoding="utf-8") as file:
+            json.dump(
+                {"period": trend_period, "insights": trend_insights},
+                file,
+                ensure_ascii=False,
+                indent=2,
+            )
+        print("[FlowRadar] ✔ Evolução no tempo gerada")
+        for line in trend_insights:
+            print(f"  - {line}")
+        print()
 
     # 12. SIMULAÇÃO OPCIONAL DE IMPACTO
     report_filename = "flowradar_report.html"
@@ -633,10 +695,19 @@ if __name__ == "__main__":
         help="Nome da squad a remover na simulação de impacto",
     )
 
+    parser.add_argument(
+        "--trend-period",
+        required=False,
+        choices=sorted(TREND_FREQUENCIES),
+        default="quarter",
+        help="Período da evolução no tempo (padrão: quarter)",
+    )
+
     args = parser.parse_args()
 
     main(
         input_dir=args.input,
         mode=args.mode,
         simulate_squad=args.simulate_squad,
+        trend_period=args.trend_period,
     )

@@ -215,3 +215,69 @@ def test_date_validation_warns_without_blocking() -> None:
     assert any("inválido" in warning for warning in warnings)
     assert any("anterior a created_at" in warning for warning in warnings)
     assert validate_optional_date_columns(work_items[["item_id", "team"]]) == []
+
+
+# ----------------------------------------------------------
+# Comparação dentro do mesmo time
+# ----------------------------------------------------------
+
+
+def _items_for(team: str, profile: str, days: float, count: int) -> list[dict]:
+    return [
+        {
+            "item_id": f"{team}-{profile}-{n}",
+            "team": team,
+            "dependency_profile": profile,
+            "lead_time_days": days + n % 3,
+            "cycle_time_days": days + n % 3,
+        }
+        for n in range(count)
+    ]
+
+
+def test_within_team_detects_real_effect() -> None:
+    from src.analysis.flow_time import summarize_within_team
+
+    flow = pd.DataFrame(
+        _items_for("Fast", "none", 10, 40)
+        + _items_for("Fast", "cross_squad", 30, 15)
+        + _items_for("Slow", "none", 50, 40)
+        + _items_for("Slow", "cross_squad", 150, 15)
+    )
+
+    result = summarize_within_team(flow)
+
+    assert result["teams_compared"] == 2
+    assert result["teams_slower"] == 2
+    assert result["teams_significant"] == 2
+    assert result["weighted_ratio"] == pytest.approx(3.0, rel=0.1)
+
+
+def test_within_team_exposes_simpson_paradox() -> None:
+    """
+    Dentro de cada time, depender de outra squad não muda nada.
+    Mas o time lento concentra as dependências, então a média geral
+    sugere um efeito que não existe.
+    """
+    from src.analysis.flow_time import summarize_within_team
+
+    flow = pd.DataFrame(
+        _items_for("Fast", "none", 10, 60)
+        + _items_for("Fast", "cross_squad", 10, 10)
+        + _items_for("Slow", "none", 100, 10)
+        + _items_for("Slow", "cross_squad", 100, 60)
+    )
+
+    pooled = summarize_dependency_delay(flow, "lead_time_days")["groups"]["cross_squad"]
+    within = summarize_within_team(flow)
+
+    assert pooled["times_slower_than_none"] > 5
+    assert within["weighted_ratio"] == pytest.approx(1.0, abs=0.05)
+
+    summary = {
+        "lead_time": {"groups": summarize_dependency_delay(flow, "lead_time_days")["groups"]},
+        "lead_time_within_team": within,
+        "criticality_vs_dependent_lead_time": {"squads": 0, "spearman_rho": None},
+    }
+    lines = describe_flow_time_summary(summary)
+    assert "differences between teams, not from the dependencies" in " ".join(lines)

@@ -5,7 +5,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.ticker import FuncFormatter
+from matplotlib.ticker import FuncFormatter, NullFormatter
 
 from src.visualizations.visual_style import (
     LAYOUT,
@@ -84,8 +84,13 @@ def export_flow_time_chart(
         fontsize=TYPOGRAPHY.label_size,
     )
     axis.set_xscale("log")
-    axis.xaxis.set_major_formatter(
-        FuncFormatter(lambda value, _: f"{value:g}")
+    plain_days = FuncFormatter(lambda value, _: f"{value:g}")
+    axis.xaxis.set_major_formatter(plain_days)
+    low, high = axis.get_xlim()
+    # Rótulos intermediários (20, 30, 40...) só quando a escala é curta;
+    # em várias ordens de grandeza eles se sobrepõem.
+    axis.xaxis.set_minor_formatter(
+        plain_days if low > 0 and high / low <= 100 else NullFormatter()
     )
     axis.set_xlabel(
         "Lead time in days (log scale)" if metric == "lead_time_days" else "Cycle time in days (log scale)",

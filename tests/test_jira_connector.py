@@ -294,3 +294,125 @@ def test_client_never_sends_credentials_without_them() -> None:
     assert "Authorization" not in JiraClient("https://example.test").headers
     assert JiraClient("https://x", email="a@b.c", token="t").headers["Authorization"].startswith("Basic ")
     assert JiraClient("https://x", personal_access_token="p").headers["Authorization"] == "Bearer p"
+
+
+# ----------------------------------------------------------
+# Proteções: login, contagem e confirmação
+# ----------------------------------------------------------
+
+
+def test_build_tables_with_no_issues_does_not_crash() -> None:
+    work_items, relationships, team_mapping, report = build_canonical_tables(
+        [], [], ConnectorSettings(), {}
+    )
+
+    assert work_items.empty
+    assert relationships.empty
+    assert report.issues_in_scope == 0
+
+
+def _opener_with(responses: dict[str, tuple[int, object]]):
+    def opener(request, timeout=60):
+        path = request.full_url.split("example.test", 1)[1]
+        code, payload = responses.get(path, (404, {}))
+        if code != 200:
+            raise urllib.error.HTTPError(request.full_url, code, "x", {}, io.BytesIO(b"{}"))
+        return FakeResponse(json.dumps(payload).encode())
+
+    return opener
+
+
+def test_check_login_reports_expired_token() -> None:
+    from src.connectors.jira_connector import AuthenticationFailed
+
+    client = JiraClient(
+        "https://example.test",
+        email="a@b.c",
+        token="expired",
+        opener=_opener_with({"/rest/api/2/myself": (401, {})}),
+    )
+
+    with pytest.raises(AuthenticationFailed):
+        client.check_login()
+
+
+def test_check_login_without_credentials_is_anonymous() -> None:
+    assert JiraClient("https://example.test").check_login() is None
+
+
+def test_count_issues_cloud_and_data_center() -> None:
+    cloud = JiraClient(
+        "https://example.test",
+        opener=_opener_with({"/rest/api/3/search/approximate-count": (200, {"count": 1234})}),
+    )
+    data_center = JiraClient(
+        "https://example.test",
+        opener=_opener_with({"/rest/api/2/search": (200, {"total": 56, "issues": []})}),
+    )
+
+    assert cloud.count_issues("project = ABC") == 1234
+    assert data_center.count_issues("project = ABC") == 56
+
+
+def test_main_stops_on_expired_token_before_reading(monkeypatch, capsys, tmp_path) -> None:
+    from src.connectors import jira_connector
+
+    calls: list[str] = []
+
+    def opener(request, timeout=60):
+        calls.append(request.full_url)
+        raise urllib.error.HTTPError(request.full_url, 401, "x", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setenv("JIRA_EMAIL", "a@b.c")
+    monkeypatch.setenv("JIRA_TOKEN", "expired")
+    monkeypatch.setattr(jira_connector.urllib.request, "urlopen", opener)
+
+    code = jira_connector.main(
+        ["--url", "https://example.test", "--jql", "project = ABC", "--output", str(tmp_path / "out")]
+    )
+
+    assert code == 2
+    assert "refused the login" in capsys.readouterr().out
+    assert len(calls) == 1  # só o teste de login, nenhuma busca
+    assert not (tmp_path / "out").exists()
+
+
+def test_main_asks_before_reading_and_respects_no(monkeypatch, capsys, tmp_path) -> None:
+    from src.connectors import jira_connector
+
+    searched: list[str] = []
+
+    def opener(request, timeout=60):
+        path = request.full_url.split("example.test", 1)[1]
+        if path == "/rest/api/3/search/approximate-count":
+            return FakeResponse(b'{"count": 9999}')
+        searched.append(path)
+        return FakeResponse(b'{"issues": [], "isLast": true}')
+
+    monkeypatch.delenv("JIRA_EMAIL", raising=False)
+    monkeypatch.delenv("JIRA_TOKEN", raising=False)
+    monkeypatch.delenv("JIRA_PAT", raising=False)
+    monkeypatch.setattr(jira_connector.urllib.request, "urlopen", opener)
+    monkeypatch.setattr(jira_connector.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: "n")
+
+    code = jira_connector.main(
+        ["--url", "https://example.test", "--jql", "updated >= -365d", "--output", str(tmp_path / "out")]
+    )
+
+    output = capsys.readouterr().out
+    assert code == 1
+    assert "about 9999 issues" in output
+    assert "Cancelled. Nothing was read." in output
+    assert searched == []
+
+
+def test_work_items_mark_linked_issues_as_out_of_scope() -> None:
+    in_scope = [issue("ABC-1", links=[{"type": BLOCKS, "inwardIssue": {"key": "XYZ-9"}}])]
+    linked = [issue("XYZ-9", team="Platform", project="XYZ")]
+
+    work_items, _, _, _ = build_canonical_tables(in_scope, linked, ConnectorSettings(), {})
+    flags = work_items.set_index("item_id")["in_scope"]
+
+    assert bool(flags["ABC-1"]) is True
+    assert bool(flags["XYZ-9"]) is False

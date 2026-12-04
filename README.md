@@ -113,6 +113,35 @@ python run_flowradar.py --input data/raw/prod
 - **Flow time:** `resolved_at` is filled only for issues actually delivered. Duplicates, won't fix, epics and sub-tasks keep `created_at` but not `resolved_at`.
 - The output goes to `data/raw/prod`, which git ignores. Keep it that way for company data.
 
+**Before reading anything, the connector:**
+
+1. checks the login and stops with a clear message if the token is wrong or expired;
+2. counts how many issues the JQL matches and asks for confirmation. Keep the JQL narrow (`project in (ABC, DEF) AND updated >= -180d`): a JQL without `project` reads every project you can see.
+
+Use `--yes` to skip the confirmation in scripts.
+
+**Read-only token.** The connector only reads, but a regular API token can do anything you can do in Jira. For extra safety, create the token with **Create API token with scopes** and select only `read:jira-work`.
+
+**Partial scope.** Squads that appear only through links (their issues are outside the JQL) are flagged in the terminal and in the report. Their dependencies with the rest of the organization were not read, so the criticality ranking and the system indices describe the slice you extracted. Flow times, which compare items within the same team, are not affected.
+
+---
+
+## 🕶️ Anonymizing
+
+To show results without revealing team, project or issue names:
+
+```bash
+# at extraction time
+python -m src.connectors.jira_connector --url ... --jql ... --anonymize
+
+# or on a folder you already have
+python -m src.pipeline.anonymize --input data/raw/prod --output data/raw/prod-anon
+```
+
+Teams become `Squad 01`, `Squad 02`..., clusters `Cluster A`..., tribes `Tribe A`... and issue keys `ITEM-1a2b3c4d` (keys like `PAY-123` reveal the project). Codes are assigned in random order. Dates and dependencies stay the same, so every result is identical.
+
+A key file, `anonymization_key.csv`, is written next to the files so you can map codes back. Keep it private and never share it with the anonymized files.
+
 ---
 
 ## 🧪 Testing
@@ -136,7 +165,9 @@ Depending on your scenario, FlowRadar will generate:
 - Dependency concentration heatmaps
 - Simulations of squad removal or changes
 - Structural explanations of system behavior
-- Flow time by dependency profile, when work items have dates (`flow_time_summary.json`, `flow_time_by_squad.csv`, `flow_time_by_dependency.png`)
+- Flow time by dependency profile, overall and within each team, when work items have dates (`flow_time_summary.json`, `flow_time_by_squad.csv`, `flow_time_by_dependency.png`)
+- Cluster and tribe boundaries versus real dependencies (`cluster_metrics.csv`, `suggested_grouping.csv`)
+- System indices over time (`system_trend.csv`, `system_trend.png`)
 
 ---
 
@@ -332,9 +363,38 @@ It also measures, per squad, the lead time of **other squads' items that depend 
 
 Small samples are flagged instead of hidden: groups under 10 items are not compared, and groups under 30 items are reported as indicative.
 
+**Same-team comparison.** Comparing all items together can mislead: if the slowest team is also the one that depends most on others, the overall numbers exaggerate the effect of dependencies (Simpson's paradox). FlowRadar therefore also compares, inside each team, items that depend on another squad with items that depend on nothing, and reports in how many teams the dependent items are slower, a weighted ratio across teams and the significance per team. When the overall difference disappears inside the teams, the report says so.
+
 **Association is not cause.** Items that need other teams may also be larger or more complex. FlowRadar shows where the signal is; confirming the cause takes a conversation with the teams.
 
 **What the example data shows.** In the public Apache Kafka and Cassandra issues, items that depend on another component have a median lead time of 160 days, against 20 days for items with no dependency. Only 12 items fall in that group, so it reads as an indication, not a conclusion.
+
+---
+
+## 🏢 Clusters and Tribes
+
+Do the current boundaries follow how work actually depends?
+
+- **Within share:** fraction of dependencies between squads that stays inside the same cluster (or tribe). High means coordination can happen inside the cluster.
+- **Modularity:** how well the current clusters separate the network (Newman modularity). Above roughly 0.3 suggests well-defined groups.
+- **Suggested grouping** (`suggested_grouping.csv`): squads grouped by their real dependencies (Louvain algorithm). It is a mirror of how work flows today, not a reorganization proposal.
+- **Split groups:** squads that depend on each other but sit in different clusters. These are the boundaries that force coordination between clusters, and the report names them.
+
+Outputs: `cluster_metrics.csv`, `tribe_metrics.csv`, `suggested_grouping.csv`, `group_summary.json`.
+
+---
+
+## 📅 System Indices Over Time
+
+With `created_at` in the work items, FlowRadar recalculates FFI, CCI and the cross-squad dependency ratio per period (quarter by default):
+
+```bash
+python run_flowradar.py --input data/raw/prod --trend-period month   # month, quarter or year
+```
+
+Each dependency is dated by when the dependent item was created, since Jira does not reliably record when a link was added. Periods with fewer than 10 dependencies between squads are shown but marked, and are not used to describe the trend.
+
+Outputs: `system_trend.csv`, `system_trend.png`.
 
 ---
 

@@ -5,7 +5,9 @@ Reads issues from a Jira site (Cloud or Data Center/Server) and writes the
 FlowRadar input contract:
 
 - work_items.csv     item_id, team, created_at, started_at, resolved_at,
-                     issue_type, status_category
+                     issue_type, status_category, in_scope
+                     (in_scope = False for linked issues read only to
+                     find their team)
 - relationships.csv  source_item, target_item  (source depends on target)
 - team_mapping.csv   team, cluster, tribe
 
@@ -48,6 +50,13 @@ from typing import Callable, Iterable, Iterator
 
 import pandas as pd
 
+from src.pipeline.anonymize import (
+    KEY_FILE_NAME,
+    apply_anonymization,
+    build_anonymization_map,
+    mapping_to_key_table,
+)
+
 PAGE_SIZE = 100
 LINKED_ISSUES_BATCH = 50
 MAX_RETRIES = 5
@@ -68,6 +77,10 @@ DEFAULT_EXCLUDED_TYPES_FROM_FLOW_TIME = {"Epic"}
 
 class EndpointNotAvailable(Exception):
     """The Jira site does not offer this endpoint (Cloud vs Data Center)."""
+
+
+class AuthenticationFailed(Exception):
+    """Jira refused the credentials (expired or revoked token, wrong e-mail)."""
 
 
 # ==========================================================
@@ -119,6 +132,8 @@ class JiraClient:
                     continue
                 if error.code in (404, 405, 410):
                     raise EndpointNotAvailable(path) from error
+                if error.code == 401:
+                    raise AuthenticationFailed(path) from error
                 detail = error.read().decode(errors="ignore")[:300]
                 raise RuntimeError(f"Jira returned {error.code} for {path}: {detail}") from error
 
@@ -175,6 +190,42 @@ class JiraClient:
             start_at += len(issues)
             if not issues or start_at >= page.get("total", 0):
                 return
+
+    @property
+    def has_credentials(self) -> bool:
+        return "Authorization" in self.headers
+
+    def check_login(self) -> str | None:
+        """
+        Confirms the credentials before reading anything. Returns the
+        account name, or None when running without credentials.
+
+        Jira Cloud does not reject an anonymous search: it returns an empty
+        list. Checking first avoids a silent run with zero issues.
+        """
+        if not self.has_credentials:
+            return None
+        account = self.request("GET", "/rest/api/2/myself")
+        return account.get("displayName") or account.get("name") or "ok"
+
+    def count_issues(self, jql: str) -> int | None:
+        """How many issues the JQL matches, without downloading them."""
+        try:
+            result = self.request(
+                "POST", "/rest/api/3/search/approximate-count", {"jql": jql}
+            )
+            return int(result.get("count", 0))
+        except EndpointNotAvailable:
+            pass
+        try:
+            result = self.request(
+                "POST",
+                "/rest/api/2/search",
+                {"jql": jql, "maxResults": 0, "fields": ["key"]},
+            )
+            return int(result.get("total", 0))
+        except EndpointNotAvailable:
+            return None
 
     def status_categories(self) -> dict[str, str]:
         """Status name -> category key (new, indeterminate, done)."""
@@ -406,7 +457,7 @@ class ExtractionReport:
             f"linked issues outside the scope: {self.linked_issues_outside_scope} (used only for their team)",
             f"items without team (dropped)   : {self.items_without_team}",
             f"dependencies kept              : {self.dependencies}",
-            f"dependencies to unreadable items: {self.dependencies_dropped_unknown_item}",
+            f"dependencies dropped (other item without team or unreadable): {self.dependencies_dropped_unknown_item}",
             f"links ignored (not dependency) : {self.links_ignored_not_dependency}",
         ]
 
@@ -428,7 +479,11 @@ def build_canonical_tables(
     ]
     report.linked_issues_outside_scope = len(rows) - len(in_scope_keys)
 
-    items = pd.DataFrame(rows).drop_duplicates(subset=["item_id"])
+    item_columns = [
+        "item_id", "team", "created_at", "started_at", "resolved_at",
+        "issue_type", "status_category", "project", "in_scope",
+    ]
+    items = pd.DataFrame(rows, columns=item_columns).drop_duplicates(subset=["item_id"])
     report.items_without_team = int(items["team"].isna().sum())
     items = items.dropna(subset=["team"])
 
@@ -463,6 +518,7 @@ def build_canonical_tables(
             "resolved_at",
             "issue_type",
             "status_category",
+            "in_scope",
         ]
     ].sort_values("item_id")
 
@@ -557,6 +613,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--output", type=Path, default=Path("data/raw/prod"))
     parser.add_argument("--tribe", default="Organization", help="Value for the tribe column")
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Skip the confirmation that shows how many issues will be read",
+    )
+    parser.add_argument(
+        "--anonymize",
+        action="store_true",
+        help="Replace team, project, tribe and issue keys with codes. A private key file is written to map them back.",
+    )
     args = parser.parse_args(argv)
 
     client = JiraClient(
@@ -567,14 +633,70 @@ def main(argv: list[str] | None = None) -> int:
     )
     settings = ConnectorSettings(team_field=args.team_field, tribe=args.tribe)
 
-    print(f"[FlowRadar] Reading {args.url}")
+    print(f"[FlowRadar] Jira: {args.url}")
+
+    if not client.has_credentials:
+        print(
+            "[FlowRadar] ⚠ No credentials found (JIRA_EMAIL + JIRA_TOKEN, or JIRA_PAT). "
+            "Reading as anonymous: only public data is visible."
+        )
+    else:
+        try:
+            account = client.check_login()
+        except AuthenticationFailed:
+            print(
+                "[FlowRadar] ❌ Jira refused the login (401). Nothing was read.\n"
+                "  Check that JIRA_EMAIL is your Atlassian e-mail and that the token\n"
+                "  is still valid at https://id.atlassian.com/manage-profile/security/api-tokens\n"
+                "  (tokens expire on the date chosen when they were created)."
+            )
+            return 2
+        print(f"[FlowRadar] ✔ Logged in as {account}")
+
+    total = client.count_issues(args.jql)
+    print(f"[FlowRadar] JQL: {args.jql}")
+
+    if total == 0:
+        hint = " Without credentials, private projects are invisible." if not client.has_credentials else ""
+        print(f"[FlowRadar] The JQL matches no issues. Nothing was read.{hint}")
+        return 1
+
+    if total is not None:
+        print(
+            f"[FlowRadar] This will read about {total} issues "
+            "(key, team, dates, type, status and dependency links only)."
+        )
+
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("[FlowRadar] Not confirmed. Run again with --yes to proceed without asking.")
+            return 1
+        answer = input("[FlowRadar] Continue? [y/N] ").strip().lower()
+        if answer not in {"y", "yes", "s", "sim"}:
+            print("[FlowRadar] Cancelled. Nothing was read.")
+            return 1
+
+    print("[FlowRadar] Reading...")
     work_items, relationships, team_mapping, report = extract_from_jira(client, args.jql, settings)
+    key_file = None
+    if args.anonymize:
+        mapping = build_anonymization_map(work_items, relationships, team_mapping)
+        work_items, relationships, team_mapping = apply_anonymization(
+            work_items, relationships, team_mapping, mapping
+        )
+        key_file = args.output / KEY_FILE_NAME
+        args.output.mkdir(parents=True, exist_ok=True)
+        mapping_to_key_table(mapping).to_csv(key_file, index=False)
+
     write_outputs(work_items, relationships, team_mapping, args.output)
 
     print("[FlowRadar] Extraction finished")
     for line in report.lines():
         print(f"  {line}")
     print(f"[FlowRadar] Files written to {args.output.resolve()}")
+    if key_file is not None:
+        print(f"[FlowRadar] Anonymized. Key to reverse the codes: {key_file.resolve()}")
+        print("[FlowRadar] Keep the key private and never share it with the files.")
     print(f"[FlowRadar] Next: python run_flowradar.py --input {args.output}")
 
     if report.items_without_team and report.items_without_team > report.issues_in_scope / 2:
