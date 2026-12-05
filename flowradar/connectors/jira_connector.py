@@ -83,9 +83,28 @@ class AuthenticationFailed(Exception):
     """Jira refused the credentials (expired or revoked token, wrong e-mail)."""
 
 
+class JiraUnreachable(RuntimeError):
+    """The Jira site could not be reached (wrong URL, no connection, proxy)."""
+
+
+class InvalidQuery(RuntimeError):
+    """Jira rejected the JQL. The message holds Jira's own explanation."""
+
+
 # ==========================================================
 # HTTP CLIENT
 # ==========================================================
+
+
+def _jira_error_message(body: str) -> str:
+    """Extracts the readable part of a Jira error response."""
+    try:
+        payload = json.loads(body)
+    except (ValueError, TypeError):
+        return body.strip()
+    messages = list(payload.get("errorMessages") or [])
+    messages += [f"{field}: {text}" for field, text in (payload.get("errors") or {}).items()]
+    return " ".join(messages) or body.strip()
 
 
 class JiraClient:
@@ -96,7 +115,7 @@ class JiraClient:
         token: str | None = None,
         personal_access_token: str | None = None,
         opener: Callable[..., object] | None = None,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.headers = {
@@ -111,7 +130,7 @@ class JiraClient:
             self.headers["Authorization"] = f"Bearer {personal_access_token}"
 
         self._open = opener or urllib.request.urlopen
-        self._sleep = sleep
+        self._sleep = sleep or (lambda seconds: time.sleep(seconds))
         self.uses_classic_search = False
 
     def request(self, method: str, path: str, body: dict | None = None) -> dict:
@@ -134,8 +153,16 @@ class JiraClient:
                     raise EndpointNotAvailable(path) from error
                 if error.code == 401:
                     raise AuthenticationFailed(path) from error
-                detail = error.read().decode(errors="ignore")[:300]
+                detail = error.read().decode(errors="ignore")[:500]
+                if error.code == 400 and "search" in path:
+                    raise InvalidQuery(_jira_error_message(detail)) from error
                 raise RuntimeError(f"Jira returned {error.code} for {path}: {detail}") from error
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+                # Endereço errado ou sem conexão: tentar 5 vezes só atrasa.
+                if attempt >= 1:
+                    reason = getattr(error, "reason", error)
+                    raise JiraUnreachable(f"{self.base_url} ({reason})") from error
+                self._sleep(2.0)
 
         raise RuntimeError(f"Jira kept failing for {path} after {MAX_RETRIES} attempts")
 
@@ -636,60 +663,82 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
 
     print(f"[FlowRadar] Jira: {args.url}")
 
-    if not client.has_credentials:
-        print(
-            "[FlowRadar] ⚠ No credentials found (JIRA_EMAIL + JIRA_TOKEN, or JIRA_PAT). "
-            "Reading as anonymous: only public data is visible."
-        )
-    else:
-        try:
-            account = client.check_login()
-        except AuthenticationFailed:
+    try:
+        if not client.has_credentials:
             print(
-                "[FlowRadar] ❌ Jira refused the login (401). Nothing was read.\n"
-                "  Check that JIRA_EMAIL is your Atlassian e-mail and that the token\n"
-                "  is still valid at https://id.atlassian.com/manage-profile/security/api-tokens\n"
-                "  (tokens expire on the date chosen when they were created)."
+                "[FlowRadar] ⚠ No credentials found (JIRA_EMAIL + JIRA_TOKEN, or JIRA_PAT). "
+                "Reading as anonymous: only public data is visible."
+            )
+        else:
+            try:
+                account = client.check_login()
+            except AuthenticationFailed:
+                print(
+                    "[FlowRadar] ❌ Jira refused the login (401). Nothing was read.\n"
+                    "  Check that JIRA_EMAIL is your Atlassian e-mail and that the token\n"
+                    "  is still valid at https://id.atlassian.com/manage-profile/security/api-tokens\n"
+                    "  (tokens expire on the date chosen when they were created)."
+                )
+                return 2
+            print(f"[FlowRadar] ✔ Logged in as {account}")
+
+        try:
+            total = client.count_issues(args.jql)
+        except InvalidQuery as error:
+            print(
+                "[FlowRadar] ❌ Jira did not accept the JQL. Nothing was read.\n"
+                f"  JQL: {args.jql}\n"
+                f"  Jira says: {error}\n"
+                "  Example of a valid JQL: project in (ABC, DEF) AND updated >= -180d"
             )
             return 2
-        print(f"[FlowRadar] ✔ Logged in as {account}")
+        print(f"[FlowRadar] JQL: {args.jql}")
 
-    total = client.count_issues(args.jql)
-    print(f"[FlowRadar] JQL: {args.jql}")
+        if total == 0:
+            hint = " Without credentials, private projects are invisible." if not client.has_credentials else ""
+            print(f"[FlowRadar] The JQL matches no issues. Nothing was read.{hint}")
+            return 1
 
-    if total == 0:
-        hint = " Without credentials, private projects are invisible." if not client.has_credentials else ""
-        print(f"[FlowRadar] The JQL matches no issues. Nothing was read.{hint}")
-        return 1
+        if total is not None:
+            print(
+                f"[FlowRadar] This will read about {total} issues "
+                "(key, team, dates, type, status and dependency links only)."
+            )
 
-    if total is not None:
+        if not args.yes:
+            if not sys.stdin.isatty():
+                print("[FlowRadar] Not confirmed. Run again with --yes to proceed without asking.")
+                return 1
+            answer = input("[FlowRadar] Continue? [y/N] ").strip().lower()
+            if answer not in {"y", "yes", "s", "sim"}:
+                print("[FlowRadar] Cancelled. Nothing was read.")
+                return 1
+
+        print("[FlowRadar] Reading...")
+        work_items, relationships, team_mapping, report = extract_from_jira(client, args.jql, settings)
+        key_file = None
+        if args.anonymize:
+            mapping = build_anonymization_map(work_items, relationships, team_mapping)
+            work_items, relationships, team_mapping = apply_anonymization(
+                work_items, relationships, team_mapping, mapping
+            )
+            key_file = args.output / KEY_FILE_NAME
+            args.output.mkdir(parents=True, exist_ok=True)
+            mapping_to_key_table(mapping).to_csv(key_file, index=False)
+
+        write_outputs(work_items, relationships, team_mapping, args.output)
+    except JiraUnreachable as error:
         print(
-            f"[FlowRadar] This will read about {total} issues "
-            "(key, team, dates, type, status and dependency links only)."
+            f"[FlowRadar] ❌ Could not reach Jira: {error}. Nothing was written.\n"
+            "  Check the --url (for example https://your-site.atlassian.net) and your connection."
         )
-
-    if not args.yes:
-        if not sys.stdin.isatty():
-            print("[FlowRadar] Not confirmed. Run again with --yes to proceed without asking.")
-            return 1
-        answer = input("[FlowRadar] Continue? [y/N] ").strip().lower()
-        if answer not in {"y", "yes", "s", "sim"}:
-            print("[FlowRadar] Cancelled. Nothing was read.")
-            return 1
-
-    print("[FlowRadar] Reading...")
-    work_items, relationships, team_mapping, report = extract_from_jira(client, args.jql, settings)
-    key_file = None
-    if args.anonymize:
-        mapping = build_anonymization_map(work_items, relationships, team_mapping)
-        work_items, relationships, team_mapping = apply_anonymization(
-            work_items, relationships, team_mapping, mapping
-        )
-        key_file = args.output / KEY_FILE_NAME
-        args.output.mkdir(parents=True, exist_ok=True)
-        mapping_to_key_table(mapping).to_csv(key_file, index=False)
-
-    write_outputs(work_items, relationships, team_mapping, args.output)
+        return 2
+    except RuntimeError as error:
+        print(f"[FlowRadar] ❌ {error}\n  Nothing was written.")
+        return 2
+    except KeyboardInterrupt:
+        print("\n[FlowRadar] Cancelled. Nothing was written.")
+        return 130
 
     print("[FlowRadar] Extraction finished")
     for line in report.lines():

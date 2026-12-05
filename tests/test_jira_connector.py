@@ -416,3 +416,115 @@ def test_work_items_mark_linked_issues_as_out_of_scope() -> None:
 
     assert bool(flags["ABC-1"]) is True
     assert bool(flags["XYZ-9"]) is False
+
+
+def test_main_explains_invalid_jql(monkeypatch, capsys, tmp_path) -> None:
+    from flowradar.connectors import jira_connector
+
+    body = b'{"errorMessages":["Error in the JQL Query: Expecting operator."],"errors":{}}'
+
+    def opener(request, timeout=60):
+        raise urllib.error.HTTPError(request.full_url, 400, "bad", {}, io.BytesIO(body))
+
+    for name in ("JIRA_EMAIL", "JIRA_TOKEN", "JIRA_PAT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(jira_connector.urllib.request, "urlopen", opener)
+
+    code = jira_connector.main(
+        ["--url", "https://example.test", "--jql", "...", "--output", str(tmp_path / "out")]
+    )
+
+    output = capsys.readouterr().out
+    assert code == 2
+    assert "did not accept the JQL" in output
+    assert "Expecting operator." in output
+    assert "Traceback" not in output
+    assert not (tmp_path / "out").exists()
+
+
+def test_linked_issue_batch_rejected_by_jira_falls_back_to_single_keys() -> None:
+    from flowradar.connectors.jira_connector import InvalidQuery
+
+    assert issubclass(InvalidQuery, RuntimeError)
+
+    class BatchRejectingJira(FakeJira):
+        """Recusa 'key in (...)' quando um item não existe, como o Jira real."""
+
+        def _page_cloud(self, body: dict) -> dict:
+            if body["jql"].startswith("key in"):
+                raise urllib.error.HTTPError(
+                    "x", 400, "bad", {}, io.BytesIO(b'{"errorMessages":["Issue does not exist"]}')
+                )
+            return super()._page_cloud(body)
+
+        def __call__(self, request, timeout=60):
+            try:
+                return super().__call__(request, timeout)
+            except urllib.error.HTTPError as error:
+                error.url = request.full_url
+                raise
+
+    issues = [
+        issue(
+            "ABC-1",
+            links=[
+                {"type": BLOCKS, "inwardIssue": {"key": "XYZ-1"}},
+                {"type": BLOCKS, "inwardIssue": {"key": "GONE-9"}},
+            ],
+        )
+    ]
+    fake = BatchRejectingJira(issues)
+    fake.linked = [issue("XYZ-1", team="Platform", project="XYZ")]
+    client = JiraClient("https://example.test", opener=fake, sleep=lambda _: None)
+
+    work_items, relationships, _, report = extract_from_jira(
+        client, "project = ABC", ConnectorSettings(), progress=lambda _: None
+    )
+
+    assert "XYZ-1" in set(work_items["item_id"])
+    assert relationships.values.tolist() == [["ABC-1", "XYZ-1"]]
+    assert report.dependencies_dropped_unknown_item == 1
+
+
+def test_main_explains_unreachable_jira(monkeypatch, capsys, tmp_path) -> None:
+    from flowradar.connectors import jira_connector
+
+    def opener(request, timeout=60):
+        raise urllib.error.URLError("nodename nor servname provided")
+
+    for name in ("JIRA_EMAIL", "JIRA_TOKEN", "JIRA_PAT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(jira_connector.urllib.request, "urlopen", opener)
+    monkeypatch.setattr(jira_connector.time, "sleep", lambda _: None)
+
+    code = jira_connector.main(
+        ["--url", "https://wrong-site.example", "--jql", "project = ABC", "--output", str(tmp_path / "out")]
+    )
+
+    output = capsys.readouterr().out
+    assert code == 2
+    assert "Could not reach Jira" in output
+    assert "Traceback" not in output
+    assert not (tmp_path / "out").exists()
+
+
+def test_main_ctrl_c_writes_nothing(monkeypatch, capsys, tmp_path) -> None:
+    from flowradar.connectors import jira_connector
+
+    def opener(request, timeout=60):
+        path = request.full_url.split("example.test", 1)[1]
+        if path == "/rest/api/3/search/approximate-count":
+            return FakeResponse(b'{"count": 10}')
+        raise KeyboardInterrupt
+
+    for name in ("JIRA_EMAIL", "JIRA_TOKEN", "JIRA_PAT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(jira_connector.urllib.request, "urlopen", opener)
+
+    code = jira_connector.main(
+        ["--url", "https://example.test", "--jql", "project = ABC", "--yes", "--output", str(tmp_path / "out")]
+    )
+
+    assert code == 130
+    assert "Cancelled. Nothing was written." in capsys.readouterr().out
+    assert not (tmp_path / "out").exists()
