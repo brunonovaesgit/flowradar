@@ -23,12 +23,12 @@ Authentication (environment variables, never command-line arguments):
 - Public Jira sites:   nothing
 
 Usage:
-    python -m src.connectors.jira_connector \\
+    flowradar jira \\
         --url https://your-site.atlassian.net \\
         --jql "project in (ABC, DEF) AND updated >= -365d"
 
     # team from a custom field instead of components
-    python -m src.connectors.jira_connector --url ... --jql ... \\
+    flowradar jira --url ... --jql ... \\
         --team-field customfield_10001
 """
 
@@ -50,7 +50,7 @@ from typing import Callable, Iterable, Iterator
 
 import pandas as pd
 
-from src.pipeline.anonymize import (
+from flowradar.pipeline.anonymize import (
     KEY_FILE_NAME,
     apply_anonymization,
     build_anonymization_map,
@@ -600,9 +600,10 @@ def write_outputs(
     team_mapping.to_csv(output_dir / "team_mapping.csv", index=False)
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, prog: str | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Extract FlowRadar input files from Jira (structure and dates only)."
+        prog=prog,
+        description="Extract FlowRadar input files from Jira (structure and dates only).",
     )
     parser.add_argument("--url", required=True, help="Jira base URL")
     parser.add_argument("--jql", required=True, help="Which issues to analyze")
@@ -697,7 +698,7 @@ def main(argv: list[str] | None = None) -> int:
     if key_file is not None:
         print(f"[FlowRadar] Anonymized. Key to reverse the codes: {key_file.resolve()}")
         print("[FlowRadar] Keep the key private and never share it with the files.")
-    print(f"[FlowRadar] Next: python run_flowradar.py --input {args.output}")
+    print(f"[FlowRadar] Next: flowradar run --input {args.output}")
 
     if report.items_without_team and report.items_without_team > report.issues_in_scope / 2:
         print(

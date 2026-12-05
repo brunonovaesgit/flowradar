@@ -3,7 +3,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from src.analysis.flow_time import (
+from flowradar.analysis.flow_time import (
     build_flow_time_summary,
     build_squad_flow_table,
     correlate_criticality_with_delay,
@@ -12,10 +12,10 @@ from src.analysis.flow_time import (
     prepare_flow_items,
     summarize_dependency_delay,
 )
-from src.graph_builder.prepare_dependency_network import (
+from flowradar.graph_builder.prepare_dependency_network import (
     build_squad_relationships_table,
 )
-from src.pipeline.input_contract_validation import validate_optional_date_columns
+from flowradar.pipeline.input_contract_validation import validate_optional_date_columns
 
 
 # ==========================================================
@@ -236,7 +236,7 @@ def _items_for(team: str, profile: str, days: float, count: int) -> list[dict]:
 
 
 def test_within_team_detects_real_effect() -> None:
-    from src.analysis.flow_time import summarize_within_team
+    from flowradar.analysis.flow_time import summarize_within_team
 
     flow = pd.DataFrame(
         _items_for("Fast", "none", 10, 40)
@@ -259,7 +259,7 @@ def test_within_team_exposes_simpson_paradox() -> None:
     Mas o time lento concentra as dependências, então a média geral
     sugere um efeito que não existe.
     """
-    from src.analysis.flow_time import summarize_within_team
+    from flowradar.analysis.flow_time import summarize_within_team
 
     flow = pd.DataFrame(
         _items_for("Fast", "none", 10, 60)

@@ -3,7 +3,7 @@ from __future__ import annotations
 import networkx as nx
 import pandas as pd
 
-from src.metrics.network_centrality import (
+from flowradar.metrics.network_centrality import (
     build_structural_metrics_table,
     calculate_in_out_degree,
     calculate_pagerank,

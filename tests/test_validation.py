@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from src.pipeline.validation import validate_minimum_data
+from flowradar.pipeline.validation import validate_minimum_data
 
 
 # ==========================================================

@@ -5,8 +5,8 @@ from pathlib import Path
 
 import networkx as nx
 
-from src.metrics.network_centrality import calculate_betweenness_centrality
-from src.simulations.impact_simulation import find_affected_squads
+from flowradar.metrics.network_centrality import calculate_betweenness_centrality
+from flowradar.simulations.impact_simulation import find_affected_squads
 
 
 # ==========================================================

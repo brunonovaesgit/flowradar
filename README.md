@@ -32,7 +32,21 @@ It is a model that answers questions such as:
 
 > **macOS:** the `python3` that comes with Apple's developer tools is often 3.9, which is too old. Install a newer one with Homebrew (`brew install python@3.12`) or from [python.org](https://www.python.org/downloads/macos/), then create the virtual environment with it (`python3.12 -m venv venv`).
 
-### 1. Clone the repository
+### Quick install (just use it)
+
+```bash
+python3 -m venv venv
+source venv/bin/activate          # Windows: venv\Scripts\activate
+pip install git+https://github.com/brunonovaesgit/flowradar.git
+
+flowradar run                      # analyzes the bundled example dataset
+```
+
+The report is written to `data/outputs/flowradar_report.html`, inside the folder where you ran the command. Run `flowradar --help` to see every command.
+
+### Development install (change the code)
+
+#### 1. Clone the repository
 
 ```bash
 git clone https://github.com/brunonovaesgit/flowradar.git
@@ -43,7 +57,7 @@ cd flowradar
 
 ---
 
-### 2. Set up a virtual environment
+#### 2. Set up a virtual environment
 
 ```bash
 python3 -m venv venv      # use python3.12 (or 3.10+) if python3 is older
@@ -55,12 +69,13 @@ venv\Scripts\activate     # Windows
 
 ---
 
-### 3. Install dependencies
+#### 3. Install dependencies
 ```bash
 python --version          # inside the venv: must show 3.10 or newer
-pip install -r requirements.txt
-pip install -r requirements-dev.txt
+pip install -e ".[dev]"   # installs FlowRadar in editable mode, plus pytest
 ```
+
+`pip install -r requirements.txt -r requirements-dev.txt` also works, with the exact versions used in CI.
 
 If `pip install` fails with a message about `networkx` and your Python version, the virtual environment was created with Python 3.9 or older. Delete the `venv` folder and create it again with a newer Python.
 
@@ -68,29 +83,32 @@ If `pip install` fails with a message about `networkx` and your Python version, 
 
 ## ▶️ Running
 
-The repository ships with a small example dataset built from public Apache Jira data (Kafka and Cassandra). See [`data/raw/example/README.md`](data/raw/example/README.md) for how it was built.
+The repository ships with a small example dataset built from public Apache Jira data (Kafka and Cassandra). See [`flowradar/data/example/README.md`](flowradar/data/example/README.md) for how it was built.
 
 Run the main analysis on the example data:
 ```bash
-python run_flowradar.py
+flowradar run
 ```
 
 Simulate what happens if one squad stops (repeat for as many squads as you like):
 ```bash
-python run_flowradar.py --simulate-squad "Cassandra Legacy"
+flowradar run --simulate-squad "Cassandra Legacy"
 ```
 
 Compare all simulations you ran:
 ```bash
-python compare_simulations.py
+flowradar compare
 ```
+
+In a cloned repository, `python run_flowradar.py` and `python compare_simulations.py` still work and are equivalent to `flowradar run` and `flowradar compare`.
 
 Run on your own data:
 ```bash
-python run_flowradar.py --input path/to/your/folder
+flowradar run --input path/to/your/folder
+flowradar run --input path/to/your/folder --output path/to/results   # choose where the report goes
 ```
 
-Your folder needs three files: `work_items.csv` (`item_id`, `team`), `relationships.csv` (`source_item`, `target_item`, meaning *source depends on target*) and `team_mapping.csv` (`team`, `cluster`, `tribe`). Everything under `data/raw/` except the example is ignored by git, so your data stays local.
+Your folder needs three files: `work_items.csv` (`item_id`, `team`), `relationships.csv` (`source_item`, `target_item`, meaning *source depends on target*) and `team_mapping.csv` (`team`, `cluster`, `tribe`). Everything under `data/raw/` and `data/outputs/` is ignored by git, so your data and results stay local.
 
 Optional columns in `work_items.csv` turn on the flow time analysis: `created_at`, `resolved_at` and, for cycle time, `started_at` (ISO 8601, for example `2026-03-15T14:30:00Z`).
 
@@ -105,11 +123,11 @@ The connector reads your Jira and writes the three files above, with dates and d
 export JIRA_EMAIL="you@company.com"
 read -s JIRA_TOKEN && export JIRA_TOKEN   # paste the token, it will not be shown
 
-python -m src.connectors.jira_connector \
+flowradar jira \
   --url https://your-site.atlassian.net \
   --jql "project in (ABC, DEF) AND updated >= -365d"
 
-python run_flowradar.py --input data/raw/prod
+flowradar run --input data/raw/prod
 ```
 
 - **Jira Data Center / Server:** use `export JIRA_PAT=...` instead of email and token.
@@ -139,10 +157,10 @@ To show results without revealing team, project or issue names:
 
 ```bash
 # at extraction time
-python -m src.connectors.jira_connector --url ... --jql ... --anonymize
+flowradar jira --url ... --jql ... --anonymize
 
 # or on a folder you already have
-python -m src.pipeline.anonymize --input data/raw/prod --output data/raw/prod-anon
+flowradar anonymize --input data/raw/prod --output data/raw/prod-anon
 ```
 
 Teams become `Squad 01`, `Squad 02`..., clusters `Cluster A`..., tribes `Tribe A`... and issue keys `ITEM-1a2b3c4d` (keys like `PAY-123` reveal the project). Codes are assigned in random order. Dates and dependencies stay the same, so every result is identical.
@@ -205,27 +223,29 @@ The problem is how the work is structured
 
 ```bash
 .
-├── data/raw/example/   # public example dataset
-├── scripts/            # dataset builders
-├── src/
-│   ├── analysis/       # explain impact, flow time
-│   ├── connectors/     # Jira connector
+├── flowradar/              # the package (what pip installs)
+│   ├── cli.py              # the flowradar command
+│   ├── runner.py           # full pipeline (flowradar run)
+│   ├── compare.py          # simulation comparison (flowradar compare)
+│   ├── analysis/           # explain impact, flow time
+│   ├── connectors/         # Jira connector (flowradar jira)
+│   ├── data/example/       # public example dataset (Apache Kafka and Cassandra)
 │   ├── graph_builder/
 │   ├── metrics/
-│   ├── pipeline/
+│   ├── pipeline/           # input validation, anonymization
 │   ├── reports/
 │   ├── simulations/
 │   └── visualizations/
 │
 ├── tests/
-├── data/
+├── scripts/                # dataset builders
+├── data/                   # your data (raw/) and results (outputs/), ignored by git
 │
-├── run_flowradar.py
-├── compare_simulations.py
-│
+├── run_flowradar.py        # shortcut for flowradar run
+├── compare_simulations.py  # shortcut for flowradar compare
+├── pyproject.toml
 ├── requirements.txt
 ├── requirements-dev.txt
-├── pytest.ini
 └── README.md
 ```
 
@@ -398,7 +418,7 @@ When every squad is alone in its cluster (for example, with `--team-field projec
 With `created_at` in the work items, FlowRadar recalculates FFI, CCI and the cross-squad dependency ratio per period (quarter by default):
 
 ```bash
-python run_flowradar.py --input data/raw/prod --trend-period month   # month, quarter or year
+flowradar run --input data/raw/prod --trend-period month   # month, quarter or year
 ```
 
 Each dependency is dated by when the dependent item was created, since Jira does not reliably record when a link was added.

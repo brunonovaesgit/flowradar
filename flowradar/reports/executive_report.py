@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.metrics.system_metrics import (
+from flowradar.metrics.system_metrics import (
     classify_coordination_cost,
     classify_flow_fragility,
 )

@@ -9,15 +9,18 @@ on:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
 
     steps:
       - name: Checkout do código
         uses: actions/checkout@v4
 
-      - name: Configurar Python
+      - name: Configurar Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
 
       - name: Instalar dependências
         run: |
@@ -28,10 +31,41 @@ jobs:
         run: |
           pytest tests/ --maxfail=1 --disable-warnings -q
 
-      - name: Rodar o pipeline com o dataset de exemplo
+      - name: Rodar o pipeline pelo repositório (atalhos compatíveis)
         env:
           MPLBACKEND: Agg
         run: |
           python run_flowradar.py
           python run_flowradar.py --simulate-squad "Cassandra Legacy"
           python compare_simulations.py
+
+  package:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Gerar o pacote
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --outdir dist .
+
+      - name: Instalar o pacote num ambiente limpo e rodar fora do repositório
+        env:
+          MPLBACKEND: Agg
+        run: |
+          python -m venv /tmp/flowradar-venv
+          /tmp/flowradar-venv/bin/pip install dist/*.whl
+          mkdir -p /tmp/flowradar-run
+          cd /tmp/flowradar-run
+          /tmp/flowradar-venv/bin/flowradar --version
+          /tmp/flowradar-venv/bin/flowradar run
+          /tmp/flowradar-venv/bin/flowradar run --simulate-squad "Cassandra Legacy"
+          /tmp/flowradar-venv/bin/flowradar compare
+          test -f data/outputs/flowradar_report.html

@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flowradar"
+dynamic = ["version"]
+description = "Systemic flow and dependency analysis for teams: where work gets stuck, and why."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Bruno Novaes", email = "brunonovaes@gmail.com" }]
+requires-python = ">=3.10"
+dependencies = [
+    "pandas>=2.0",
+    "networkx>=3.2",
+    "matplotlib>=3.7",
+    "numpy>=1.24",
+    "scipy>=1.10",
+]
+keywords = ["agile", "flow", "dependencies", "jira", "network-analysis", "team-topologies"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Information Technology",
+    "Topic :: Office/Business :: Scheduling",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "coverage>=7.0"]
+
+[project.urls]
+Homepage = "https://github.com/brunonovaesgit/flowradar"
+Article = "https://medium.com/@brunonovaesbr/flowradar-hidden-architecture-of-flow-461e96d42ddd"
+
+[project.scripts]
+flowradar = "flowradar.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "flowradar.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["flowradar*"]
+
+[tool.setuptools.package-data]
+flowradar = ["data/example/*.csv", "data/example/*.md"]

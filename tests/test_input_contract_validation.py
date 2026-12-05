@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from src.pipeline.input_contract_validation import validate_input_contract
+from flowradar.pipeline.input_contract_validation import validate_input_contract
 
 
 # ==========================================================

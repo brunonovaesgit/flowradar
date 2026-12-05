@@ -3,19 +3,19 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from src.graph_builder.prepare_dependency_network import (
+from flowradar.graph_builder.prepare_dependency_network import (
     build_dependency_graph,
     build_squad_relationships_table,
 )
-from src.metrics.cluster_metrics import (
+from flowradar.metrics.cluster_metrics import (
     build_group_summary,
     build_group_table,
     describe_group_summary,
     find_split_groups,
     suggest_grouping,
 )
-from src.metrics.trend_metrics import build_trend_table, describe_trend
-from src.pipeline.anonymize import (
+from flowradar.metrics.trend_metrics import build_trend_table, describe_trend
+from flowradar.pipeline.anonymize import (
     anonymize_folder,
     apply_anonymization,
     build_anonymization_map,
@@ -247,7 +247,7 @@ def test_trend_without_dates_is_empty() -> None:
 
 
 def test_partial_scope_squads_are_detected() -> None:
-    from src.metrics.system_metrics import find_partial_scope_squads
+    from flowradar.metrics.system_metrics import find_partial_scope_squads
 
     work_items = pd.DataFrame(
         {
@@ -270,7 +270,7 @@ def test_partial_scope_squads_are_detected() -> None:
 
 
 def test_cluster_analysis_is_skipped_when_each_squad_is_its_own_cluster(tmp_path) -> None:
-    from src.metrics.cluster_metrics import export_group_outputs, has_one_squad_per_group
+    from flowradar.metrics.cluster_metrics import export_group_outputs, has_one_squad_per_group
 
     graph = two_cluster_graph()
     mapping = pd.DataFrame(
@@ -287,7 +287,7 @@ def test_cluster_analysis_is_skipped_when_each_squad_is_its_own_cluster(tmp_path
 
 
 def test_cluster_analysis_runs_when_clusters_group_squads(tmp_path) -> None:
-    from src.metrics.cluster_metrics import export_group_outputs
+    from flowradar.metrics.cluster_metrics import export_group_outputs
 
     graph = two_cluster_graph()
     mapping = pd.DataFrame(

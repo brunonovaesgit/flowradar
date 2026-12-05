@@ -44,8 +44,6 @@ venv/
 data/raw/*
 !data/raw/.gitkeep
 
-# Dataset de exemplo público (Apache Jira) fica versionado
-!data/raw/example/
 
 # Ignora dados de produção
 data/raw/prod/*
@@ -71,7 +69,7 @@ data/outputs/*
 
 # (opcional) manter exemplos versionados
 !docs/examples/*.json
-!data/raw/example/*.csv
+!flowradar/data/example/*.csv
 
 # ==========================================================
 # TESTES / TEMP
@@ -84,3 +82,7 @@ temp/
 # SISTEMA
 # ==========================================================
 Thumbs.db
+# Empacotamento
+build/
+dist/
+*.egg-info/

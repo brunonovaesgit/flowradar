@@ -5,13 +5,13 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from src.graph_builder.prepare_dependency_network import build_dependency_graph
-from src.metrics.system_metrics import (
+from flowradar.graph_builder.prepare_dependency_network import build_dependency_graph
+from flowradar.metrics.system_metrics import (
     compute_coordination_cost_index,
     compute_external_dependency_ratio,
     compute_flow_fragility_index,
 )
-from src.visualizations.visual_style import (
+from flowradar.visualizations.visual_style import (
     LAYOUT,
     PALETTE,
     TYPOGRAPHY,

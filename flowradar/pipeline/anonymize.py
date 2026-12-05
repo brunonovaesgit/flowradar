@@ -16,7 +16,7 @@ map the codes back to the real names. Keep it private: whoever has it can
 undo the anonymization. Do not share the key with the anonymized files.
 
 Usage:
-    python -m src.pipeline.anonymize --input data/raw/prod --output data/raw/prod-anon
+    flowradar anonymize --input data/raw/prod --output data/raw/prod-anon
 """
 
 from __future__ import annotations
@@ -167,8 +167,8 @@ def anonymize_folder(input_dir: Path, output_dir: Path) -> Path:
     return key_file
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Anonymize a FlowRadar input folder.")
+def main(argv: list[str] | None = None, prog: str | None = None) -> int:
+    parser = argparse.ArgumentParser(prog=prog, description="Anonymize a FlowRadar input folder.")
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)

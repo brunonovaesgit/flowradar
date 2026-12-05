@@ -7,10 +7,10 @@ import networkx as nx
 import pandas as pd
 import pytest
 
-from src.analysis.explain_impact import explain_squad_impact
-from src.graph_builder.prepare_dependency_network import build_dependency_graph
-from src.metrics.network_centrality import build_structural_metrics_table
-from src.metrics.system_metrics import (
+from flowradar.analysis.explain_impact import explain_squad_impact
+from flowradar.graph_builder.prepare_dependency_network import build_dependency_graph
+from flowradar.metrics.network_centrality import build_structural_metrics_table
+from flowradar.metrics.system_metrics import (
     build_system_summary,
     classify_coordination_cost,
     classify_flow_fragility,
@@ -20,12 +20,12 @@ from src.metrics.system_metrics import (
     compute_flow_fragility_index,
     compute_top_dependency_share,
 )
-from src.simulations.impact_simulation import (
+from flowradar.simulations.impact_simulation import (
     calculate_impact_score,
     find_affected_squads,
     simulate_squad_removal_impact,
 )
-from src.simulations.simulation_comparator import (
+from flowradar.simulations.simulation_comparator import (
     calculate_simulation_comparison,
 )
 

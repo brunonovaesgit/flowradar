@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.ticker import FuncFormatter, NullFormatter
 
-from src.visualizations.visual_style import (
+from flowradar.visualizations.visual_style import (
     LAYOUT,
     PALETTE,
     TYPOGRAPHY,

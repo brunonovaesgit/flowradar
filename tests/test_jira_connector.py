@@ -7,7 +7,7 @@ import urllib.error
 import pandas as pd
 import pytest
 
-from src.connectors.jira_connector import (
+from flowradar.connectors.jira_connector import (
     ConnectorSettings,
     JiraClient,
     build_canonical_tables,
@@ -323,7 +323,7 @@ def _opener_with(responses: dict[str, tuple[int, object]]):
 
 
 def test_check_login_reports_expired_token() -> None:
-    from src.connectors.jira_connector import AuthenticationFailed
+    from flowradar.connectors.jira_connector import AuthenticationFailed
 
     client = JiraClient(
         "https://example.test",
@@ -355,7 +355,7 @@ def test_count_issues_cloud_and_data_center() -> None:
 
 
 def test_main_stops_on_expired_token_before_reading(monkeypatch, capsys, tmp_path) -> None:
-    from src.connectors import jira_connector
+    from flowradar.connectors import jira_connector
 
     calls: list[str] = []
 
@@ -378,7 +378,7 @@ def test_main_stops_on_expired_token_before_reading(monkeypatch, capsys, tmp_pat
 
 
 def test_main_asks_before_reading_and_respects_no(monkeypatch, capsys, tmp_path) -> None:
-    from src.connectors import jira_connector
+    from flowradar.connectors import jira_connector
 
     searched: list[str] = []
 

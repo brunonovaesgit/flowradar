@@ -5,7 +5,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from src.visualizations.visual_style import (
+from flowradar.visualizations.visual_style import (
     LAYOUT,
     PALETTE,
     TYPOGRAPHY,

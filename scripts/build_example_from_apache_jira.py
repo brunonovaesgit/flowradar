@@ -10,7 +10,7 @@ Optional second input: the transitions CSV from the same extraction, with the
 columns `chave`, `data` (timestamp), `campo` (changed field) and `para` (new
 value). It is used to find when work on each issue started.
 
-Output (written to data/raw/example):
+Output (written to flowradar/data/example):
 - example_work_items.csv     item_id, team, created_at, started_at, resolved_at
 - example_relationships.csv  source_item, target_item
 - example_team_mapping.csv   team, cluster, tribe
@@ -198,7 +198,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("data/raw/example"),
+        default=Path("flowradar/data/example"),
     )
     parser.add_argument("--transitions", type=Path, default=None)
     args = parser.parse_args()

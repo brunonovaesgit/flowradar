@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from src.graph_builder.prepare_dependency_network import (
+from flowradar.graph_builder.prepare_dependency_network import (
     build_dependency_graph,
     build_squad_relationships_table,
 )

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import networkx as nx
 
-from src.simulations.impact_simulation import (
+from flowradar.simulations.impact_simulation import (
     measure_graph_structure,
     simulate_squad_removal_impact,
 )
