@@ -28,6 +28,10 @@ It is a model that answers questions such as:
 
 ## 🚀 Installation
 
+**Requirements:** Python 3.10 or newer. Check with `python3 --version`.
+
+> **macOS:** the `python3` that comes with Apple's developer tools is often 3.9, which is too old. Install a newer one with Homebrew (`brew install python@3.12`) or from [python.org](https://www.python.org/downloads/macos/), then create the virtual environment with it (`python3.12 -m venv venv`).
+
 ### 1. Clone the repository
 
 ```bash
@@ -42,7 +46,7 @@ cd flowradar
 ### 2. Set up a virtual environment
 
 ```bash
-python3 -m venv venv
+python3 -m venv venv      # use python3.12 (or 3.10+) if python3 is older
 source venv/bin/activate  # Linux / Mac
 
 # or
@@ -53,9 +57,12 @@ venv\Scripts\activate     # Windows
 
 ### 3. Install dependencies
 ```bash
+python --version          # inside the venv: must show 3.10 or newer
 pip install -r requirements.txt
 pip install -r requirements-dev.txt
 ```
+
+If `pip install` fails with a message about `networkx` and your Python version, the virtual environment was created with Python 3.9 or older. Delete the `venv` folder and create it again with a newer Python.
 
 ---
 
