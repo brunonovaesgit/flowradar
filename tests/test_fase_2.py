@@ -262,3 +262,53 @@ def test_partial_scope_squads_are_detected() -> None:
     assert find_partial_scope_squads(work_items.astype({"in_scope": str})) == ["C"]
     assert find_partial_scope_squads(work_items.drop(columns=["in_scope"])) == []
     assert find_partial_scope_squads(None) == []
+
+
+# ----------------------------------------------------------
+# Correções da Fase 2.1
+# ----------------------------------------------------------
+
+
+def test_cluster_analysis_is_skipped_when_each_squad_is_its_own_cluster(tmp_path) -> None:
+    from src.metrics.cluster_metrics import export_group_outputs, has_one_squad_per_group
+
+    graph = two_cluster_graph()
+    mapping = pd.DataFrame(
+        {"team": list("ABCXYZ"), "cluster": list("ABCXYZ"), "tribe": ["T"] * 6}
+    )
+
+    assert has_one_squad_per_group(graph, mapping, "cluster") is True
+
+    summary = export_group_outputs(graph, mapping, tmp_path)["cluster"]
+
+    assert summary["one_squad_per_group"] is True
+    assert summary["split_groups"] == []
+    assert "no cluster boundaries to evaluate" in summary["insights"][0]
+
+
+def test_cluster_analysis_runs_when_clusters_group_squads(tmp_path) -> None:
+    from src.metrics.cluster_metrics import export_group_outputs
+
+    graph = two_cluster_graph()
+    mapping = pd.DataFrame(
+        {"team": list("ABCXYZ"), "cluster": ["Um"] * 3 + ["Dois"] * 3, "tribe": ["T"] * 6}
+    )
+
+    summary = export_group_outputs(graph, mapping, tmp_path)["cluster"]
+
+    assert summary["one_squad_per_group"] is False
+    assert "follow the dependencies" in " ".join(summary["insights"])
+
+
+def test_trend_warns_about_partial_scope_and_update_window() -> None:
+    work_items, relationships = growing_concentration_dataset()
+    trend = build_trend_table(
+        work_items, build_squad_relationships_table(work_items, relationships), "Q"
+    )
+
+    plain = describe_trend(trend)
+    warned = describe_trend(trend, partial_scope=True, from_jira_extraction=True)
+
+    assert not any("Partial scope" in line for line in plain)
+    assert any("Partial scope" in line for line in warned)
+    assert any("created >=" in line for line in warned)

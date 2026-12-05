@@ -382,6 +382,8 @@ Do the current boundaries follow how work actually depends?
 
 Outputs: `cluster_metrics.csv`, `tribe_metrics.csv`, `suggested_grouping.csv`, `group_summary.json`.
 
+When every squad is alone in its cluster (for example, with `--team-field project`, where the Jira project is both the team and the cluster), there are no boundaries to evaluate and the analysis is skipped with a note. Fill the `cluster` column of `team_mapping.csv` with the real groups to use it.
+
 ---
 
 ## 📅 System Indices Over Time
@@ -392,7 +394,9 @@ With `created_at` in the work items, FlowRadar recalculates FFI, CCI and the cro
 python run_flowradar.py --input data/raw/prod --trend-period month   # month, quarter or year
 ```
 
-Each dependency is dated by when the dependent item was created, since Jira does not reliably record when a link was added. Periods with fewer than 10 dependencies between squads are shown but marked, and are not used to describe the trend.
+Each dependency is dated by when the dependent item was created, since Jira does not reliably record when a link was added.
+
+To compare periods, extract with a creation date filter (`created >= -365d`), not an update filter. With `updated >= ...`, older periods only contain items that were still being worked on, and the trend can show changes that did not happen. With partial scope, each period describes the extracted slice. Periods with fewer than 10 dependencies between squads are shown but marked, and are not used to describe the trend.
 
 Outputs: `system_trend.csv`, `system_trend.png`.
 

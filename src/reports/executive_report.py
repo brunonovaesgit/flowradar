@@ -274,6 +274,11 @@ def _build_group_block(output_path: Path) -> str:
         for line in summary.get(level, {}).get("insights", [])
     )
     cluster_table = _read_csv(output_path / "cluster_metrics.csv")
+    cluster_table_html = (
+        ""
+        if summary.get("cluster", {}).get("one_squad_per_group")
+        else _build_table_html(cluster_table, max_rows=15)
+    )
 
     return f"""
         <section class="card">
@@ -283,7 +288,7 @@ def _build_group_block(output_path: Path) -> str:
                 Dependencies counted between items of different squads.
             </p>
             <ul>{insights}</ul>
-            {_build_table_html(cluster_table, max_rows=15)}
+            {cluster_table_html}
             <p class="section-subtitle">
                 suggested_grouping.csv groups squads by their real dependencies. It is a mirror
                 of how work flows today, not a reorganization proposal.

@@ -596,7 +596,11 @@ def main(
     if not trend.empty:
         trend.to_csv(output_path / "system_trend.csv", index=False, encoding="utf-8-sig")
         export_trend_chart(trend, output_path / "system_trend.png")
-        trend_insights = describe_trend(trend)
+        trend_insights = describe_trend(
+            trend,
+            partial_scope=bool(system_summary.get("partial_scope_squads")),
+            from_jira_extraction="in_scope" in work_items.columns,
+        )
         with (output_path / "system_trend_insights.json").open("w", encoding="utf-8") as file:
             json.dump(
                 {"period": trend_period, "insights": trend_insights},

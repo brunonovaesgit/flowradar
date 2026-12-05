@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import networkx as nx
+from collections import Counter
 import pandas as pd
 
 
@@ -174,6 +175,22 @@ def suggest_grouping(
     return pd.DataFrame(rows), round(float(modularity), 4)
 
 
+def has_one_squad_per_group(
+    dependency_graph: nx.DiGraph,
+    team_mapping: pd.DataFrame,
+    level: str,
+) -> bool:
+    """
+    Cada squad está sozinha no seu cluster (ou tribo). Acontece, por
+    exemplo, quando o conector usa o projeto do Jira como time e como
+    cluster ao mesmo tempo. Nesse caso não há fronteira para avaliar:
+    toda dependência entre squads cruza cluster por definição.
+    """
+    groups = _squad_to_group(team_mapping, level)
+    counts = Counter(groups.get(node, f"__alone__{node}") for node in dependency_graph.nodes())
+    return len(counts) > 1 and max(counts.values()) == 1
+
+
 def find_split_groups(suggested: pd.DataFrame, level: str) -> list[dict]:
     """
     Grupos de squads que dependem entre si, mas estão espalhados por
@@ -255,9 +272,20 @@ def export_group_outputs(
             encoding="utf-8-sig",
         )
         summary = build_group_summary(dependency_graph, team_mapping, level)
-        split_groups = find_split_groups(suggested, level)
-        summary["split_groups"] = split_groups
-        summary["insights"] = describe_group_summary(summary, split_groups)
+        if has_one_squad_per_group(dependency_graph, team_mapping, level):
+            summary["one_squad_per_group"] = True
+            summary["split_groups"] = []
+            summary["insights"] = [
+                f"Each squad is alone in its own {level}, so there are no {level} "
+                f"boundaries to evaluate. To use this analysis, fill the {level} column "
+                "of team_mapping.csv with the real groups (for example, which teams form "
+                "the same area)."
+            ]
+        else:
+            summary["one_squad_per_group"] = False
+            split_groups = find_split_groups(suggested, level)
+            summary["split_groups"] = split_groups
+            summary["insights"] = describe_group_summary(summary, split_groups)
         result[level] = summary
 
     with (output_path / "group_summary.json").open("w", encoding="utf-8") as file:

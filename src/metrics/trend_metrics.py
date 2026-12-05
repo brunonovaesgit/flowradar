@@ -106,7 +106,38 @@ def build_trend_table(
     return pd.DataFrame(rows).sort_values("period").reset_index(drop=True)
 
 
-def describe_trend(trend: pd.DataFrame) -> list[str]:
+def describe_trend(
+    trend: pd.DataFrame,
+    partial_scope: bool = False,
+    from_jira_extraction: bool = False,
+) -> list[str]:
+    """
+    Resumo da tendência, com os avisos que mudam a leitura:
+
+    - partial_scope: há squads vistas só por links. Os índices de cada
+      período descrevem o recorte, não a organização.
+    - from_jira_extraction: os dados vieram do conector. Se o JQL filtrou
+      por data de atualização (updated >= ...), os períodos antigos só têm
+      os itens que ainda estavam em movimento, o que distorce a comparação.
+    """
+    lines = _describe_trend_values(trend)
+
+    if partial_scope:
+        lines.append(
+            "Partial scope: each period describes the extracted slice, not the whole "
+            "organization."
+        )
+    if from_jira_extraction:
+        lines.append(
+            "If the extraction JQL filters by update date (updated >= ...), older periods "
+            "only contain items that were still being worked on, which can create a trend "
+            "that is not real. To compare periods, extract with a creation date filter "
+            "(created >= ...)."
+        )
+    return lines
+
+
+def _describe_trend_values(trend: pd.DataFrame) -> list[str]:
     reliable = trend[trend["reliable"]] if not trend.empty else trend
 
     if len(reliable) < 2:
